@@ -39,7 +39,7 @@ const DEFAULT_ICON_SEEDS = [
   'http://favicon-newtab-unused.invalid/'
 ];
 const GESTURE_THRESHOLD = 42;
-const BING_WALLPAPER_URL = 'https://cn.bing.com/HPImageArchive.aspx?format=js&idx=0&n=8&mkt=zh-CN';
+const BING_WALLPAPER_BASE = 'https://cn.bing.com/HPImageArchive.aspx?format=js&n=8&mkt=zh-CN';
 const BING_ORIGINS = ['https://cn.bing.com/*', 'https://www.bing.com/*'];
 const WALLPAPER_CACHE_MS = 6 * 60 * 60 * 1000;
 const GROUP_COLORS = {
@@ -700,41 +700,101 @@ async function hasBingPermission() {
   }
 }
 
-async function loadWallpaper() {
-  if (state.wallpaper !== 'random') return;
-  let cache = null;
-  try {
-    const stored = await storageGet({wallpaperCache: null});
-    cache = stored.wallpaperCache;
-  } catch {
-    cache = null;
+function shuffle(items) {
+  const result = [...items];
+  for (let index = result.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(Math.random() * (index + 1));
+    [result[index], result[swap]] = [result[swap], result[index]];
   }
-  let urls = Array.isArray(cache?.urls) ? cache.urls.filter(url => typeof url === 'string') : [];
-  const fresh = cache && Number(cache.at) && Date.now() - cache.at < WALLPAPER_CACHE_MS;
+  return result;
+}
 
-  if (!fresh || !urls.length) {
-    try {
-      const response = await fetch(BING_WALLPAPER_URL, {cache: 'no-store'});
-      if (!response.ok) throw new Error('HTTP ' + response.status);
-      const data = await response.json();
-      urls = (Array.isArray(data.images) ? data.images : [])
-        .map(image => typeof image?.url === 'string' ? new URL(image.url, 'https://cn.bing.com').href : null)
-        .filter(Boolean);
-      if (urls.length) await storageSet({wallpaperCache: {at: Date.now(), urls}});
-    } catch {
-      if (!urls.length) {
-        const allowed = await hasBingPermission();
-        toast(allowed
-          ? '背景图获取失败，请检查网络'
-          : '背景加载失败：请在扩展管理页重新加载扩展，并允许访问 Bing');
-        return;
-      }
+async function fetchBingWallpapers() {
+  const results = await Promise.allSettled([0, 8].map(async offset => {
+    const response = await fetch(BING_WALLPAPER_BASE + '&idx=' + offset, {cache: 'no-store'});
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const data = await response.json();
+    return (Array.isArray(data.images) ? data.images : [])
+      .filter(image => typeof image?.url === 'string')
+      .map(image => ({
+        url: new URL(image.url, 'https://cn.bing.com').href,
+        key: image.urlbase || image.url
+      }));
+  }));
+
+  const seen = new Set();
+  const urls = [];
+  for (const result of results) {
+    if (result.status !== 'fulfilled') continue;
+    for (const item of result.value) {
+      if (seen.has(item.key)) continue;
+      seen.add(item.key);
+      urls.push(item.url);
     }
   }
+  return urls;
+}
 
-  if (!urls.length) return;
-  state.wallpaperUrl = urls[Math.floor(Math.random() * urls.length)];
+function buildWallpaperDeck(urls, lastUrl) {
+  const rest = urls.filter(url => url !== lastUrl);
+  const order = shuffle(rest);
+  if (lastUrl && urls.includes(lastUrl)) order.push(lastUrl);
+  return order.length ? order : shuffle(urls);
+}
+
+async function loadWallpaper() {
+  if (state.wallpaper !== 'random') return;
+  let deck = null;
+  try {
+    const stored = await storageGet({wallpaperState: null});
+    deck = stored.wallpaperState;
+  } catch {
+    deck = null;
+  }
+
+  const fresh = deck && Number(deck.at) && Date.now() - deck.at < WALLPAPER_CACHE_MS
+    && Array.isArray(deck.order) && Array.isArray(deck.urls);
+
+  if (!fresh || !deck.order.length) {
+    let urls = [];
+    try {
+      urls = await fetchBingWallpapers();
+    } catch {
+      urls = [];
+    }
+    if (!urls.length && Array.isArray(deck?.urls)) urls = deck.urls;
+    if (!urls.length) {
+      const allowed = await hasBingPermission();
+      toast(allowed
+        ? '背景图获取失败，请检查网络'
+        : '背景加载失败：请在扩展管理页重新加载扩展，并允许访问 Bing');
+      return;
+    }
+    deck = {
+      at: Date.now(),
+      urls,
+      order: buildWallpaperDeck(urls, deck?.lastUrl),
+      index: 0,
+      lastUrl: deck?.lastUrl || ''
+    };
+  }
+
+  if (deck.index >= deck.order.length) {
+    deck.order = buildWallpaperDeck(deck.urls, deck.lastUrl);
+    deck.index = 0;
+  }
+
+  const url = deck.order[deck.index];
+  if (!url) return;
+  deck.index += 1;
+  deck.lastUrl = url;
+  state.wallpaperUrl = url;
   applyWallpaper();
+  try {
+    await storageSet({wallpaperState: deck});
+  } catch {
+    // The current tab still shows the selected image.
+  }
 }
 
 async function toggleWallpaper() {

@@ -69,16 +69,18 @@ async function readStorage(page, key) {
   }), key);
 }
 
-async function waitForExampleTabCount(page, expected) {
-  const deadline = Date.now() + 8000;
-  while (Date.now() < deadline) {
-    const count = await page.evaluate(() => new Promise(resolve => {
-      chrome.tabs.query({url: ['https://example.com/*', 'https://example.org/*']}, tabs => resolve(tabs.length));
-    }));
-    if (count === expected) return;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  assert.fail('example tabs count did not reach ' + expected);
+async function tabsExist(page, ids) {
+  return page.evaluate(ids => new Promise(resolve => {
+    let remaining = ids.length;
+    if (!remaining) return resolve(false);
+    for (const id of ids) {
+      chrome.tabs.get(id, tab => {
+        if (chrome.runtime.lastError || !tab) return resolve(false);
+        remaining -= 1;
+        if (!remaining) resolve(true);
+      });
+    }
+  }), ids);
 }
 
 try {
@@ -333,35 +335,54 @@ try {
   assert.equal(await second.getAttribute('html', 'data-theme-mode'), 'system');
   step('主题回到跟随系统');
 
-  await second.route('https://cn.bing.com/HPImageArchive.aspx**', route => route.fulfill({
-    status: 200,
-    contentType: 'application/json',
-    body: JSON.stringify({images: [{url: '/wallpaper-test.jpg'}]})
-  }));
-  await second.route('https://cn.bing.com/wallpaper-test.jpg', route => route.fulfill({
-    status: 200,
-    contentType: 'image/jpeg',
-    path: path.join(root, 'docs/preview.jpg')
-  }));
+  await second.route('https://cn.bing.com/HPImageArchive.aspx**', route => {
+    const offset = new URL(route.request().url()).searchParams.get('idx');
+    const images = offset === '8'
+      ? [{url: '/w2.jpg'}, {url: '/w3.jpg'}]
+      : [{url: '/w1.jpg'}];
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({images})
+    });
+  });
+  for (const name of ['w1', 'w2', 'w3']) {
+    await second.route('https://cn.bing.com/' + name + '.jpg', route => route.fulfill({
+      status: 200,
+      contentType: 'image/jpeg',
+      path: path.join(root, 'docs/preview.jpg')
+    }));
+  }
   await second.click('#wallpaperBtn');
   await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true');
-  assert.equal(await second.evaluate(() => new Promise(resolve => {
-    const url = getComputedStyle(document.getElementById('wallpaper')).backgroundImage.slice(5, -2);
+  const firstWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
+  assert.match(firstWallpaper, /w[123]\.jpg/);
+  assert.equal(await readStorage(second, 'wallpaperMode'), 'random');
+
+  await second.reload();
+  await ready(second);
+  await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true');
+  const secondWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
+  assert.notEqual(secondWallpaper, firstWallpaper);
+  assert.match(secondWallpaper, /w[123]\.jpg/);
+
+  await second.reload();
+  await ready(second);
+  await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true');
+  const thirdWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
+  assert.ok(![firstWallpaper, secondWallpaper].includes(thirdWallpaper));
+
+  assert.equal(await second.evaluate(url => new Promise(resolve => {
     const image = new Image();
     image.onload = () => resolve(true);
     image.onerror = () => resolve(false);
     image.src = url;
-  })), true);
-  assert.equal(await readStorage(second, 'wallpaperMode'), 'random');
-  assert.match(
-    await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image')),
-    /wallpaper-test\.jpg/
-  );
+  }), thirdWallpaper), true);
   await second.screenshot({path: path.join(resultsDir, 'wallpaper.png'), fullPage: true});
   await second.click('#wallpaperBtn');
   await second.waitForFunction(() => document.documentElement.dataset.wallpaper !== 'true');
   assert.equal(await readStorage(second, 'wallpaperMode'), 'none');
-  step('随机背景开启与关闭');
+  step('随机背景开启、换图不重复、关闭');
 
   const createdGroup = await second.evaluate(async () => {
     const call = (fn, ...args) => new Promise((resolve, reject) => {
@@ -412,7 +433,7 @@ try {
   const groupTabIds = await second.evaluate(() => new Promise(resolve => {
     chrome.storage.local.get('groupTabs', value => resolve(value.groupTabs['AI监控']));
   }));
-  await waitForExampleTabCount(second, 2);
+  assert.equal(await tabsExist(second, groupTabIds), true);
   assert.equal(await second.evaluate(() => new Promise(resolve => {
     chrome.windows.getAll({}, windows => resolve(windows.length));
   })), windowsBefore);
@@ -420,7 +441,9 @@ try {
   await second.bringToFront();
   await second.getByRole('button', {name: '打开标签组 AI监控'}).click();
   await new Promise(resolve => setTimeout(resolve, 300));
-  await waitForExampleTabCount(second, 2);
+  assert.deepEqual(await second.evaluate(() => new Promise(resolve => {
+    chrome.storage.local.get('groupTabs', value => resolve(value.groupTabs['AI监控']));
+  })), groupTabIds);
   step('点击磁贴在当前窗口打开，重复点击不重复开');
 
   await second.evaluate(ids => new Promise(resolve => {
