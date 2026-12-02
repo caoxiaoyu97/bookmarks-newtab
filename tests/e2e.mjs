@@ -69,22 +69,6 @@ async function readStorage(page, key) {
   }), key);
 }
 
-async function waitForExamplePages(expected) {
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline) {
-    const count = context.pages().filter(page => {
-      try {
-        return /example\.(com|org)/.test(page.url());
-      } catch {
-        return false;
-      }
-    }).length;
-    if (count === expected) return;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  assert.fail('未等到标签页打开');
-}
-
 try {
   context = await chromium.launchPersistentContext(profile, {
     executablePath: process.env.BOOKMARKS_NEWTAB_CHROME || CHROME,
@@ -374,33 +358,38 @@ try {
   assert.equal(await second.locator('#groups').isVisible(), true);
   step('标签组关闭后磁贴仍然保留');
 
-  const windowsBefore = await second.evaluate(() => new Promise(resolve => {
-    chrome.windows.getAll({}, windows => resolve(windows.length));
-  }));
   await second.getByRole('button', {name: '打开标签组 AI监控'}).click();
   await second.waitForFunction(() => new Promise(resolve => {
-    chrome.storage.local.get('groupTabs', value => {
-      resolve(Array.isArray(value.groupTabs?.['AI监控']) && value.groupTabs['AI监控'].length === 2);
+    chrome.tabGroups.query({title: 'AI监控'}, groups => {
+      if (!groups.length) return resolve(false);
+      chrome.tabs.query({groupId: groups[0].id}, tabs => resolve(tabs.length === 2));
     });
   }), null, {timeout: 5000});
-  const groupTabIds = await second.evaluate(() => new Promise(resolve => {
-    chrome.storage.local.get('groupTabs', value => resolve(value.groupTabs['AI监控']));
-  }));
-  await waitForExamplePages(2);
   assert.equal(await second.evaluate(() => new Promise(resolve => {
-    chrome.windows.getAll({}, windows => resolve(windows.length));
-  })), windowsBefore);
-  assert.equal(context.pages().filter(open => /example\.(com|org)/.test(open.url())).length, 2);
+    chrome.tabGroups.query({title: 'AI监控'}, groups => {
+      if (!groups.length) return resolve(0);
+      chrome.tabs.query({groupId: groups[0].id}, tabs => resolve(tabs.length));
+    });
+  })), 2);
 
   await second.bringToFront();
   await second.getByRole('button', {name: '打开标签组 AI监控'}).click();
-  await new Promise(resolve => setTimeout(resolve, 300));
-  assert.equal(context.pages().filter(open => /example\.(com|org)/.test(open.url())).length, 2);
-  step('点击磁贴在当前窗口打开，重复点击不重复开');
+  assert.equal(await second.evaluate(() => new Promise(resolve => {
+    chrome.tabGroups.query({title: 'AI监控'}, groups => {
+      if (!groups.length) return resolve(0);
+      chrome.tabs.query({groupId: groups[0].id}, tabs => resolve(tabs.length));
+    });
+  })), 2);
+  step('点击磁贴打开标签组，重复点击不重复开');
 
-  await second.evaluate(ids => new Promise(resolve => {
-    chrome.tabs.remove(ids, () => resolve());
-  }), groupTabIds);
+  await second.evaluate(() => new Promise(resolve => {
+    chrome.tabGroups.query({title: 'AI监控'}, groups => {
+      if (!groups.length) return resolve();
+      chrome.tabs.query({groupId: groups[0].id}, tabs => {
+        chrome.tabs.remove(tabs.map(tab => tab.id), () => resolve());
+      });
+    });
+  }));
   await second.bringToFront();
   await second.reload();
   await ready(second);

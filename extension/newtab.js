@@ -352,28 +352,6 @@ async function openGroup(group) {
       return;
     }
 
-    const stored = await storageGet({groupTabs: {}});
-    const tabMap = stored.groupTabs && typeof stored.groupTabs === 'object'
-      ? {...stored.groupTabs}
-      : {};
-    const previous = Array.isArray(tabMap[group.title]) ? tabMap[group.title] : [];
-    const live = [];
-    for (const tabId of previous) {
-      try {
-        await call(chrome.tabs.get.bind(chrome.tabs), tabId);
-        live.push(tabId);
-      } catch {
-        // The tab was closed; drop its stale id.
-      }
-    }
-    if (live.length) {
-      tabMap[group.title] = live;
-      await storageSet({groupTabs: tabMap});
-      await call(chrome.tabs.update.bind(chrome.tabs), live[0], {active: true});
-      toast('已切换到 ' + group.title);
-      return;
-    }
-
     const tabIds = [];
     for (const url of urls) {
       try {
@@ -387,8 +365,23 @@ async function openGroup(group) {
       toast('这个标签组没有可打开的网址');
       return;
     }
-    tabMap[group.title] = tabIds;
-    await storageSet({groupTabs: tabMap});
+
+    const currentWindow = await call(chrome.windows.getCurrent.bind(chrome.windows));
+    const groupId = await call(chrome.tabs.group.bind(chrome.tabs), {
+      tabIds,
+      createProperties: {windowId: currentWindow.id}
+    });
+    await call(chrome.tabGroups.update.bind(chrome.tabGroups), groupId, {
+      title: group.title,
+      color: group.color || 'blue'
+    });
+    const stored = await storageGet({managedGroups: []});
+    const managed = Array.isArray(stored.managedGroups)
+      ? stored.managedGroups.filter(entry => entry && entry.groupId !== groupId)
+      : [];
+    managed.push({groupId, title: group.title, createdAt: Date.now()});
+    await storageSet({managedGroups: managed.slice(-20)});
+
     await call(chrome.tabs.update.bind(chrome.tabs), tabIds[0], {active: true});
     toast('已打开 ' + group.title + '（' + tabIds.length + ' 个标签）');
   } catch (error) {
