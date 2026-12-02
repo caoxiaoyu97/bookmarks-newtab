@@ -1,0 +1,590 @@
+import {
+  ROOT_ID,
+  ROOT_TITLE,
+  buildTrail,
+  hostLabel,
+  hueFor,
+  isFolder,
+  isRemoteUrl,
+  isRootFolderId,
+  isSafeBookmarkUrl,
+  letterFor,
+  lockLabel,
+  rootEntries,
+  rootsOf,
+  visibleChildren
+} from './bookmark-model.js';
+
+const grid = document.getElementById('grid');
+const empty = document.getElementById('empty');
+const emptyTitle = document.getElementById('emptyTitle');
+const emptyHint = document.getElementById('emptyHint');
+const crumbs = document.getElementById('crumbs');
+const lockBtn = document.getElementById('lockBtn');
+const lockText = document.getElementById('lockText');
+const themeBtn = document.getElementById('themeBtn');
+const toastEl = document.getElementById('toast');
+const backBtn = document.getElementById('backBtn');
+const backLabel = document.getElementById('backLabel');
+const gestureHint = document.getElementById('gestureHint');
+
+const THEME_ORDER = ['system', 'light', 'dark'];
+const THEME_NAMES = {system: '跟随系统', light: '浅色', dark: '深色'};
+const DEFAULT_ICON_SEEDS = [
+  'https://favicon-newtab-unused.invalid/',
+  'http://favicon-newtab-unused.invalid/'
+];
+const GESTURE_THRESHOLD = 42;
+const FOLDER_SVG =
+  '<svg class="folder-glyph" viewBox="0 0 24 24" aria-hidden="true">' +
+  '<path d="M2.8 7.5A2.7 2.7 0 0 1 5.5 4.8h3.3c.7 0 1.4.3 1.9.8l1.4 1.4h6.4a2.7 2.7 0 0 1 2.7 2.7v6.2a2.7 2.7 0 0 1-2.7 2.7H5.5a2.7 2.7 0 0 1-2.7-2.7V7.5Z" fill="currentColor" opacity=".9"/>' +
+  '<path d="M2.8 10.1h18.4" stroke="rgba(255,255,255,.4)" stroke-width="1.1"/>' +
+  '</svg>';
+
+const state = {
+  roots: [],
+  trail: [],
+  currentId: ROOT_ID,
+  lockedId: null,
+  theme: 'system'
+};
+
+let renderToken = 0;
+let toastTimer = 0;
+let refreshTimer = 0;
+
+function call(fn, ...args) {
+  return new Promise((resolve, reject) => {
+    fn(...args, result => {
+      const error = chrome.runtime.lastError;
+      if (error) {
+        reject(new Error(error.message));
+        return;
+      }
+      resolve(result);
+    });
+  });
+}
+
+const api = {
+  tree: () => call(chrome.bookmarks.getTree.bind(chrome.bookmarks)),
+  get: id => call(chrome.bookmarks.get.bind(chrome.bookmarks), id),
+  subtree: id => call(chrome.bookmarks.getSubTree.bind(chrome.bookmarks), id)
+};
+
+function storageGet(defaults) {
+  return new Promise((resolve, reject) => {
+    chrome.storage.local.get(defaults, value => {
+      const error = chrome.runtime.lastError;
+      if (error) {
+        reject(new Error(error.message));
+        return;
+      }
+      resolve(value);
+    });
+  });
+}
+
+function storageSet(value) {
+  return new Promise((resolve, reject) => {
+    chrome.storage.local.set(value, () => {
+      const error = chrome.runtime.lastError;
+      if (error) {
+        reject(new Error(error.message));
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
+function toast(message) {
+  window.clearTimeout(toastTimer);
+  toastEl.textContent = message;
+  toastEl.classList.add('show');
+  toastTimer = window.setTimeout(() => toastEl.classList.remove('show'), 1800);
+}
+
+function faviconUrl(url) {
+  return chrome.runtime.getURL('/_favicon/') +
+    '?pageUrl=' + encodeURIComponent(url) + '&size=64';
+}
+
+let signatureCanvas;
+let signatureContext;
+
+function imageSignature(img) {
+  try {
+    if (!img.naturalWidth) return null;
+    if (!signatureCanvas) {
+      signatureCanvas = document.createElement('canvas');
+      signatureCanvas.width = 16;
+      signatureCanvas.height = 16;
+      signatureContext = signatureCanvas.getContext('2d', {willReadFrequently: true});
+    }
+    signatureContext.clearRect(0, 0, 16, 16);
+    signatureContext.drawImage(img, 0, 0, 16, 16);
+    const data = signatureContext.getImageData(0, 0, 16, 16).data;
+    let hash = 0x811c9dc5;
+    for (let index = 0; index < data.length; index += 1) {
+      hash ^= data[index];
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return (hash >>> 0).toString(16);
+  } catch {
+    return null;
+  }
+}
+
+function loadFaviconImage(url) {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = faviconUrl(url);
+  });
+}
+
+let defaultIconSignatures;
+function getDefaultIconSignatures() {
+  if (!defaultIconSignatures) {
+    defaultIconSignatures = Promise.all(DEFAULT_ICON_SEEDS.map(async seed => {
+      const img = await loadFaviconImage(seed);
+      return img ? imageSignature(img) : null;
+    })).then(list => new Set(list.filter(Boolean)));
+  }
+  return defaultIconSignatures;
+}
+
+function letterIcon(node) {
+  const span = document.createElement('span');
+  span.className = 'letter';
+  span.textContent = letterFor(node.title, node.url);
+  span.style.setProperty('--hue', String(hueFor(node.url || node.title)));
+  return span;
+}
+
+function createFolderCard(node) {
+  const card = document.createElement('button');
+  card.type = 'button';
+  card.className = 'card folder';
+  card.dataset.id = node.id;
+  card.title = node.title || '未命名文件夹';
+  card.setAttribute('aria-label', '打开文件夹 ' + (node.title || '未命名'));
+  card.addEventListener('click', () => navigate(node.id));
+
+  const icon = document.createElement('span');
+  icon.className = 'card-icon';
+  icon.innerHTML = FOLDER_SVG;
+
+  const title = document.createElement('span');
+  title.className = 'card-title';
+  title.textContent = node.title || '未命名文件夹';
+
+  const count = visibleChildren(node.children).length;
+  const meta = document.createElement('span');
+  meta.className = 'card-meta';
+  meta.textContent = count + ' 项';
+  meta.title = String(count);
+
+  card.append(icon, title, meta);
+  return card;
+}
+
+function createLinkCard(node) {
+  const safe = isSafeBookmarkUrl(node.url);
+  const card = document.createElement(safe ? 'a' : 'div');
+  card.className = 'card link' + (safe ? '' : ' blocked');
+  card.dataset.id = node.id;
+  if (safe) {
+    card.href = node.url;
+    card.title = node.url;
+  } else {
+    card.title = '浏览器不允许从新标签页打开这个地址';
+  }
+  card.setAttribute('aria-label', (node.title || hostLabel(node.url)) + (safe ? '' : '，不支持的链接'));
+
+  const icon = document.createElement('span');
+  icon.className = 'card-icon';
+  if (isRemoteUrl(node.url)) {
+    const img = document.createElement('img');
+    img.alt = '';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
+    img.src = faviconUrl(node.url);
+    img.addEventListener('load', async () => {
+      const defaults = await getDefaultIconSignatures();
+      if (!icon.isConnected || !defaults.size) return;
+      const signature = imageSignature(img);
+      if (signature && defaults.has(signature)) icon.replaceChildren(letterIcon(node));
+    });
+    img.addEventListener('error', () => {
+      icon.replaceChildren(letterIcon(node));
+    }, {once: true});
+    icon.append(img);
+  } else {
+    icon.append(letterIcon(node));
+  }
+
+  const title = document.createElement('span');
+  title.className = 'card-title';
+  title.textContent = (node.title || '').trim() || hostLabel(node.url);
+
+  const meta = document.createElement('span');
+  meta.className = 'card-meta';
+  meta.textContent = safe ? hostLabel(node.url) : '不支持的链接';
+
+  card.append(icon, title, meta);
+  return card;
+}
+
+function renderGrid(entries) {
+  const fragment = document.createDocumentFragment();
+  for (const node of entries) {
+    fragment.append(isFolder(node) ? createFolderCard(node) : createLinkCard(node));
+  }
+  grid.replaceChildren(fragment);
+
+  const isEmpty = entries.length === 0;
+  grid.hidden = isEmpty;
+  empty.hidden = !isEmpty;
+  if (isEmpty) {
+    emptyTitle.textContent = state.currentId ? '这个文件夹还是空的' : '收藏夹还是空的';
+    emptyHint.textContent = state.currentId
+      ? '在浏览器收藏夹里给这个文件夹添加网址后，这里会自动出现。'
+      : '在浏览器收藏夹里添加网址后，这里会自动出现。';
+  }
+}
+
+function crumbSeparator() {
+  const span = document.createElement('span');
+  span.className = 'sep';
+  span.textContent = '›';
+  span.setAttribute('aria-hidden', 'true');
+  return span;
+}
+
+function renderCrumbs() {
+  const atRoot = state.trail.length === 0;
+  const children = [];
+  const root = document.createElement(atRoot ? 'span' : 'button');
+
+  if (atRoot) {
+    root.className = 'current crumb-root';
+    root.setAttribute('aria-current', 'page');
+    root.textContent = ROOT_TITLE;
+  } else {
+    root.className = 'crumb-root';
+    root.type = 'button';
+    root.textContent = ROOT_TITLE;
+    root.addEventListener('click', () => navigate(ROOT_ID));
+  }
+  children.push(root);
+
+  if (!atRoot) {
+    const track = document.createElement('div');
+    track.className = 'crumb-track';
+    state.trail.forEach((node, index) => {
+      track.append(crumbSeparator());
+      const last = index === state.trail.length - 1;
+      const label = node.title || '未命名文件夹';
+      if (last) {
+        const current = document.createElement('span');
+        current.className = 'current';
+        current.setAttribute('aria-current', 'page');
+        current.textContent = label;
+        current.title = label;
+        track.append(current);
+        return;
+      }
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.title = label;
+      button.addEventListener('click', () => navigate(node.id));
+      track.append(button);
+    });
+    children.push(track);
+  }
+
+  crumbs.replaceChildren(...children);
+  const track = crumbs.querySelector('.crumb-track');
+  if (track) track.scrollLeft = track.scrollWidth;
+
+  const folderName = state.trail.at(-1)?.title || ROOT_TITLE;
+  document.title = folderName + ' · 收藏夹桌面';
+}
+
+function updateLockButton() {
+  const locked = state.lockedId !== null && state.lockedId !== undefined;
+  lockBtn.dataset.locked = locked ? 'true' : 'false';
+  lockBtn.setAttribute('aria-pressed', locked ? 'true' : 'false');
+  lockText.textContent = lockLabel(state.lockedId, state.currentId);
+  if (!locked) {
+    lockBtn.title = '把当前文件夹设为新标签页起点';
+  } else if (state.lockedId === state.currentId) {
+    lockBtn.title = '新标签页会直接打开这个文件夹';
+  } else {
+    lockBtn.title = '把新标签页起点更新为当前文件夹';
+  }
+}
+
+function updateBackButton() {
+  if (!state.trail.length) {
+    backBtn.hidden = true;
+    return;
+  }
+  const parent = state.trail.length > 1 ? state.trail[state.trail.length - 2] : null;
+  backBtn.hidden = false;
+  backLabel.textContent = '返回上一级';
+  const destination = parent?.title || ROOT_TITLE;
+  backBtn.title = '返回 ' + destination + '（也可按住右键向左划）';
+  backBtn.setAttribute('aria-label', '返回 ' + destination);
+}
+
+async function folderExists(id) {
+  if (!id) return true;
+  try {
+    const nodes = await api.get(id);
+    return Boolean(nodes[0] && nodes[0].url === undefined);
+  } catch (error) {
+    return false;
+  }
+}
+
+async function ensureLockIsValid() {
+  if (state.lockedId === null || state.lockedId === ROOT_ID) return;
+  if (await folderExists(state.lockedId)) return;
+  state.lockedId = null;
+  await storageSet({lockedFolderId: null});
+}
+
+async function refresh() {
+  const token = ++renderToken;
+  const tree = await api.tree();
+  if (token !== renderToken) return;
+
+  state.roots = rootsOf(tree);
+  await ensureLockIsValid();
+  if (token !== renderToken) return;
+
+  if (state.currentId && isRootFolderId(state.currentId, state.roots)) {
+    state.currentId = ROOT_ID;
+  }
+  const exists = state.currentId ? await folderExists(state.currentId) : true;
+  if (state.currentId && !exists) {
+    state.currentId = ROOT_ID;
+    state.trail = [];
+  }
+
+  let entries;
+  if (state.currentId === ROOT_ID) {
+    entries = rootEntries(state.roots);
+  } else {
+    const nodes = await api.subtree(state.currentId);
+    if (!nodes[0] || nodes[0].url !== undefined) throw new Error('目标不是文件夹');
+    entries = visibleChildren(nodes[0].children);
+  }
+  if (token !== renderToken) return;
+
+  state.trail = await buildTrail(state.currentId, async id => {
+    const nodes = await api.get(id);
+    return nodes[0];
+  });
+  if (token !== renderToken) return;
+
+  renderCrumbs();
+  renderGrid(entries);
+  updateLockButton();
+  updateBackButton();
+}
+
+async function safeRefresh() {
+  try {
+    await refresh();
+  } catch (error) {
+    console.error('[收藏夹桌面] 刷新失败', error);
+    state.currentId = ROOT_ID;
+    state.trail = [];
+    await refresh().catch(() => showError(error));
+  }
+}
+
+function showError(error) {
+  grid.hidden = true;
+  backBtn.hidden = true;
+  empty.hidden = false;
+  emptyTitle.textContent = '读取收藏夹失败';
+  emptyHint.textContent = error?.message || '请确认扩展拥有书签权限后重试。';
+}
+
+async function navigate(id) {
+  if (id === state.currentId) return;
+  state.currentId = id;
+  await safeRefresh();
+  window.scrollTo(0, 0);
+}
+
+function parentFolderId() {
+  if (!state.trail.length) return null;
+  return state.trail.length > 1 ? state.trail[state.trail.length - 2].id : ROOT_ID;
+}
+
+async function navigateUp() {
+  const target = parentFolderId();
+  if (target === null || target === state.currentId) return;
+  const from = state.currentId;
+  await navigate(target);
+  const card = from ? grid.querySelector('[data-id="' + CSS.escape(from) + '"]') : null;
+  card?.focus();
+}
+
+const gesture = {active: false, startX: 0, startY: 0, recognized: false, suppressMenu: false};
+
+function resetGesture() {
+  gesture.active = false;
+  gesture.recognized = false;
+  gestureHint.classList.remove('show');
+}
+
+function positionGestureHint(x, y) {
+  const margin = 80;
+  gestureHint.style.left = Math.min(Math.max(x, margin), window.innerWidth - margin) + 'px';
+  gestureHint.style.top = Math.min(Math.max(y, 90), window.innerHeight - 60) + 'px';
+}
+
+document.addEventListener('pointerdown', event => {
+  if (event.button !== 2 || !state.trail.length) return;
+  gesture.active = true;
+  gesture.startX = event.clientX;
+  gesture.startY = event.clientY;
+  gesture.recognized = false;
+});
+
+document.addEventListener('pointermove', event => {
+  if (!gesture.active) return;
+  if ((event.buttons & 2) !== 2) {
+    resetGesture();
+    return;
+  }
+  const dx = event.clientX - gesture.startX;
+  const dy = event.clientY - gesture.startY;
+  if (!gesture.recognized) {
+    if (dx > -GESTURE_THRESHOLD || Math.abs(dy) > Math.abs(dx) * 1.6) return;
+    gesture.recognized = true;
+    gestureHint.classList.add('show');
+  }
+  positionGestureHint(event.clientX, event.clientY);
+});
+
+document.addEventListener('pointerup', event => {
+  if (event.button !== 2) return;
+  const recognized = gesture.active && gesture.recognized;
+  resetGesture();
+  if (!recognized) return;
+  gesture.suppressMenu = true;
+  window.setTimeout(() => {
+    gesture.suppressMenu = false;
+  }, 300);
+  navigateUp();
+});
+
+document.addEventListener('pointercancel', resetGesture);
+window.addEventListener('blur', resetGesture);
+
+document.addEventListener('contextmenu', event => {
+  if (!gesture.suppressMenu) return;
+  event.preventDefault();
+  gesture.suppressMenu = false;
+});
+
+function applyTheme() {
+  const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const dark = state.theme === 'dark' || (state.theme === 'system' && prefersDark);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.documentElement.dataset.themeMode = state.theme;
+  themeBtn.title = '主题：' + THEME_NAMES[state.theme];
+  themeBtn.setAttribute('aria-label', '切换主题，当前为' + THEME_NAMES[state.theme]);
+}
+
+async function setTheme(theme, {persist = true} = {}) {
+  state.theme = THEME_ORDER.includes(theme) ? theme : 'system';
+  applyTheme();
+  if (persist) await storageSet({theme: state.theme});
+}
+
+async function handleLock() {
+  state.lockedId = state.currentId;
+  try {
+    await storageSet({lockedFolderId: state.lockedId});
+    updateLockButton();
+    const name = state.currentId === ROOT_ID ? ROOT_TITLE : (state.trail.at(-1)?.title || '当前文件夹');
+    toast('已锁定：' + name);
+  } catch {
+    toast('锁定保存失败，请重试');
+  }
+}
+
+function scheduleRefresh() {
+  window.clearTimeout(refreshTimer);
+  refreshTimer = window.setTimeout(() => {
+    safeRefresh();
+  }, 120);
+}
+
+function bindBookmarkEvents() {
+  const bookmarks = chrome.bookmarks;
+  bookmarks.onCreated?.addListener(scheduleRefresh);
+  bookmarks.onChanged?.addListener(scheduleRefresh);
+  bookmarks.onMoved?.addListener(scheduleRefresh);
+  bookmarks.onChildrenReordered?.addListener(scheduleRefresh);
+  bookmarks.onImportEnded?.addListener(scheduleRefresh);
+
+  bookmarks.onRemoved?.addListener((id, info) => {
+    if (state.lockedId === id) {
+      state.lockedId = null;
+      storageSet({lockedFolderId: null}).catch(() => {});
+    }
+    if (id === state.currentId || state.trail.some(node => node.id === id)) {
+      const parentId = info?.parentId;
+      const parentIsRoot = !parentId || parentId === '0' || isRootFolderId(parentId, state.roots);
+      state.currentId = parentIsRoot ? ROOT_ID : parentId;
+      state.trail = [];
+    }
+    scheduleRefresh();
+  });
+}
+
+async function startFolder() {
+  if (typeof state.lockedId !== 'string' || state.lockedId === ROOT_ID) return ROOT_ID;
+  return (await folderExists(state.lockedId)) ? state.lockedId : ROOT_ID;
+}
+
+async function bootstrap() {
+  try {
+    const stored = await storageGet({lockedFolderId: null, theme: 'system'});
+    state.lockedId = typeof stored.lockedFolderId === 'string' ? stored.lockedFolderId : null;
+    await setTheme(stored.theme, {persist: false});
+    state.currentId = await startFolder();
+    await refresh();
+    document.body.dataset.ready = 'true';
+  } catch (error) {
+    document.body.dataset.ready = 'true';
+    showError(error);
+  }
+}
+
+lockBtn.addEventListener('click', handleLock);
+backBtn.addEventListener('click', navigateUp);
+themeBtn.addEventListener('click', () => {
+  const next = THEME_ORDER[(THEME_ORDER.indexOf(state.theme) + 1) % THEME_ORDER.length];
+  setTheme(next).catch(() => toast('主题设置保存失败'));
+});
+
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+  if (state.theme === 'system') applyTheme();
+});
+
+bindBookmarkEvents();
+bootstrap();
