@@ -65,3 +65,7 @@ chrome.tabs.onUpdated.addListener(scheduleCapture);
 chrome.tabs.onRemoved.addListener(scheduleCapture);
 chrome.tabs.onAttached.addListener(scheduleCapture);
 chrome.tabs.onDetached.addListener(scheduleCapture);
+
+chrome.action.onClicked.addListener(() => {
+  chrome.tabs.create({url: chrome.runtime.getURL('newtab.html')});
+});

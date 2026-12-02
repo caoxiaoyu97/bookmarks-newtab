@@ -51,6 +51,42 @@ foreach ($dim in 16, 32, 48, 128) {
   $resized.Dispose()
 }
 
+foreach ($dim in 16, 32, 48) {
+  $toolbar = New-Object System.Drawing.Bitmap($dim, $dim)
+  $tg = [System.Drawing.Graphics]::FromImage($toolbar)
+  $tg.SmoothingMode = 'AntiAlias'
+  $tg.PixelOffsetMode = 'HighQuality'
+  $tg.Clear([System.Drawing.Color]::Transparent)
+
+  $bgPath = New-RoundedPath 0.5 0.5 ($dim - 1) ($dim - 1) ($dim * 0.24)
+  $toolbarBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
+    (New-Object System.Drawing.Point(0, 0)),
+    (New-Object System.Drawing.Point($dim, $dim)),
+    [System.Drawing.Color]::FromArgb(255, 74, 122, 255),
+    [System.Drawing.Color]::FromArgb(255, 28, 58, 190))
+  $tg.FillPath($toolbarBrush, $bgPath)
+
+  $margin = [Math]::Max(2, [int]($dim * 0.2))
+  $inner = $dim - 2 * $margin
+  $radius = [Math]::Max(1.5, $dim * 0.12)
+  $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(240, 255, 255, 255), [Math]::Max(1, $dim / 14))
+  $pen.StartCap = 'Round'
+  $pen.EndCap = 'Round'
+  $outline = New-RoundedPath $margin $margin $inner $inner $radius
+  $tg.DrawPath($pen, $outline)
+  $center = $dim / 2
+  $tg.DrawLine($pen, $center, $margin, $center, $dim - $margin)
+  $tg.DrawLine($pen, $margin, $center, $dim - $margin, $center)
+
+  $target = Join-Path $outDir ("toolbar-{0}.png" -f $dim)
+  $toolbar.Save($target, [System.Drawing.Imaging.ImageFormat]::Png)
+  $outline.Dispose()
+  $bgPath.Dispose()
+  $pen.Dispose()
+  $tg.Dispose()
+  $toolbar.Dispose()
+}
+
 $g.Dispose()
 $bmp.Dispose()
 Write-Output "icons written to $outDir"
