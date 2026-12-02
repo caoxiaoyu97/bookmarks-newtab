@@ -374,30 +374,33 @@ try {
   assert.equal(await second.locator('#groups').isVisible(), true);
   step('标签组关闭后磁贴仍然保留');
 
+  const windowsBefore = await second.evaluate(() => new Promise(resolve => {
+    chrome.windows.getAll({}, windows => resolve(windows.length));
+  }));
   await second.getByRole('button', {name: '打开标签组 AI监控'}).click();
   await second.waitForFunction(() => new Promise(resolve => {
-    chrome.storage.local.get('groupWindows', value => {
-      resolve(typeof value.groupWindows?.['AI监控'] === 'number');
+    chrome.storage.local.get('groupTabs', value => {
+      resolve(Array.isArray(value.groupTabs?.['AI监控']) && value.groupTabs['AI监控'].length === 2);
     });
   }), null, {timeout: 5000});
-  const groupWindowId = await second.evaluate(() => new Promise(resolve => {
-    chrome.storage.local.get('groupWindows', value => resolve(value.groupWindows['AI监控']));
+  const groupTabIds = await second.evaluate(() => new Promise(resolve => {
+    chrome.storage.local.get('groupTabs', value => resolve(value.groupTabs['AI监控']));
   }));
-  assert.equal(await second.evaluate(id => new Promise(resolve => {
-    chrome.windows.get(id, {populate: true}, window => resolve(window.tabs.length));
-  }), groupWindowId), 2);
   await waitForExamplePages(2);
+  assert.equal(await second.evaluate(() => new Promise(resolve => {
+    chrome.windows.getAll({}, windows => resolve(windows.length));
+  })), windowsBefore);
   assert.equal(context.pages().filter(open => /example\.(com|org)/.test(open.url())).length, 2);
 
   await second.bringToFront();
   await second.getByRole('button', {name: '打开标签组 AI监控'}).click();
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.equal(context.pages().filter(open => /example\.(com|org)/.test(open.url())).length, 2);
-  step('点击磁贴在新窗口打开，重复点击不重复开');
+  step('点击磁贴在当前窗口打开，重复点击不重复开');
 
-  await second.evaluate(id => new Promise(resolve => {
-    chrome.windows.remove(id, () => resolve());
-  }), groupWindowId);
+  await second.evaluate(ids => new Promise(resolve => {
+    chrome.tabs.remove(ids, () => resolve());
+  }), groupTabIds);
   await second.bringToFront();
   await second.reload();
   await ready(second);
