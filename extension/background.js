@@ -65,33 +65,3 @@ chrome.tabs.onUpdated.addListener(scheduleCapture);
 chrome.tabs.onRemoved.addListener(scheduleCapture);
 chrome.tabs.onAttached.addListener(scheduleCapture);
 chrome.tabs.onDetached.addListener(scheduleCapture);
-
-async function ungroupManagedGroups() {
-  const stored = await chrome.storage.local.get('managedGroups');
-  const managed = Array.isArray(stored.managedGroups) ? stored.managedGroups : [];
-  for (const entry of managed) {
-    try {
-      const tabs = await chrome.tabs.query({groupId: entry.groupId});
-      if (tabs.length) await chrome.tabs.ungroup(tabs.map(tab => tab.id));
-    } catch {
-      // The group is already gone or its id no longer exists.
-    }
-  }
-  await chrome.storage.local.set({
-    managedGroups: [],
-    lastCleanup: {at: Date.now(), attempted: managed.length}
-  });
-}
-
-chrome.windows.onRemoved.addListener(async () => {
-  try {
-    const windows = await chrome.windows.getAll();
-    if (!windows.length) await ungroupManagedGroups();
-  } catch {
-    // Best effort: the browser may already be tearing down.
-  }
-});
-
-chrome.runtime.onSuspend.addListener(() => {
-  ungroupManagedGroups();
-});
