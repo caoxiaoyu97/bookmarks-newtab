@@ -15,6 +15,8 @@
   --shadow: 0 10px 30px rgba(22, 34, 66, 0.1);
   --shadow-hover: 0 16px 38px rgba(22, 34, 66, 0.16);
   --icon-bg: rgba(59, 107, 255, 0.08);
+  --surface-alpha: 82%;
+  --topbar-alpha: 42%;
 }
 
 html[data-theme='dark'] {
@@ -85,6 +87,104 @@ html[data-wallpaper='true'] .wallpaper {
   );
 }
 
+.wallpaper-edge {
+  position: fixed;
+  top: 64px;
+  bottom: 0;
+  z-index: 11;
+  display: none;
+  width: clamp(40px, calc((100vw - 1280px) / 2 - 16px), 220px);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  transition: opacity 0.2s ease;
+}
+
+html[data-wallpaper='true'] .wallpaper-edge {
+  display: block;
+}
+
+.wallpaper-edge.prev {
+  clip-path: ellipse(100% 70% at 0% 60%);
+}
+
+.wallpaper-edge.next {
+  clip-path: ellipse(100% 70% at 100% 60%);
+}
+
+.wallpaper-edge::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.wallpaper-edge.prev::before {
+  background: radial-gradient(ellipse at left center, rgba(8, 12, 20, 0.42), transparent 68%);
+}
+
+.wallpaper-edge.next::before {
+  background: radial-gradient(ellipse at right center, rgba(8, 12, 20, 0.42), transparent 68%);
+}
+
+.wallpaper-edge:hover::before,
+.wallpaper-edge:focus-visible::before {
+  opacity: 1;
+}
+
+.wallpaper-edge[data-lower='true']::before {
+  opacity: 0;
+  transition: none;
+}
+
+.wallpaper-edge:focus-visible {
+  outline: none;
+}
+
+#wallpaperPrev {
+  left: 0;
+}
+
+#wallpaperNext {
+  right: 0;
+}
+
+.immersive-zone {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 13;
+  display: none;
+  height: 84px;
+  border-radius: 50% 50% 0 0 / 64px 64px 0 0;
+  background: transparent;
+  clip-path: ellipse(100% 130% at 50% 100%);
+}
+
+html[data-wallpaper='true'] .immersive-zone {
+  display: block;
+}
+
+html[data-immersive='true'] body[data-ready='true'] .app {
+  opacity: 0;
+  pointer-events: none;
+  transition: none;
+}
+
+html[data-immersive='true'] .wallpaper-edge {
+  opacity: 0;
+}
+
+html[data-immersive='true'] .opacity-panel,
+html[data-immersive='true'] .toast,
+html[data-immersive='true'] .gesture-hint {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .app {
   position: relative;
   z-index: 1;
@@ -105,7 +205,7 @@ body[data-ready='true'] .app {
   gap: 18px;
   padding: 14px 28px;
   background: var(--bg);
-  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  background: color-mix(in srgb, var(--bg) var(--topbar-alpha), transparent);
   backdrop-filter: blur(18px);
   border-bottom: 1px solid var(--line);
 }
@@ -266,6 +366,75 @@ body[data-ready='true'] .app {
   color: var(--accent-ink);
 }
 
+.opacity-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--text-soft);
+  cursor: pointer;
+  padding: 0;
+}
+
+.opacity-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.opacity-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.opacity-btn[aria-expanded='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.opacity-panel {
+  position: fixed;
+  top: 64px;
+  right: 24px;
+  z-index: 40;
+  width: 232px;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--card);
+  background: color-mix(in srgb, var(--card) 94%, transparent);
+  box-shadow: var(--shadow-hover);
+  backdrop-filter: blur(16px);
+}
+
+.opacity-panel[hidden] {
+  display: none;
+}
+
+.opacity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.opacity-head #opacityValue {
+  color: var(--text);
+  font-weight: 600;
+}
+
+#opacityRange {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .theme-btn:hover {
   color: var(--accent);
   border-color: var(--accent);
@@ -317,6 +486,7 @@ html[data-theme-mode='dark'] .theme-dark {
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--card);
+  background: color-mix(in srgb, var(--card) var(--surface-alpha), transparent);
   box-shadow: var(--shadow);
 }
 
@@ -402,6 +572,7 @@ html[data-theme-mode='dark'] .theme-dark {
   border-radius: 18px;
   border: 1px solid transparent;
   background: var(--card);
+  background: color-mix(in srgb, var(--card) var(--surface-alpha), transparent);
   box-shadow: var(--shadow);
   color: inherit;
   text-decoration: none;
@@ -428,7 +599,7 @@ html[data-theme-mode='dark'] .theme-dark {
 
 .card.folder {
   background: var(--card);
-  background: linear-gradient(160deg, var(--card), color-mix(in srgb, var(--accent) 5%, var(--card)));
+  background: color-mix(in srgb, var(--card) var(--surface-alpha), transparent);
   border-color: var(--line);
 }
 
@@ -559,54 +730,6 @@ html[data-theme='dark'] .letter {
   transform: translate(-50%, 0);
 }
 
-.back-fab {
-  position: fixed;
-  right: max(24px, calc((100vw - 1320px) / 2 + 20px));
-  bottom: 26px;
-  z-index: 15;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 44px;
-  padding: 0 16px 0 12px;
-  border-radius: 999px;
-  border: 1px solid var(--line-strong);
-  background: var(--card);
-  box-shadow: var(--shadow-hover);
-  color: var(--text);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-  transition: transform 0.16s ease, border-color 0.16s ease, color 0.16s ease;
-}
-
-.back-fab[hidden] {
-  display: none;
-}
-
-.back-fab:hover {
-  transform: translateY(-1px);
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.back-fab:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.back-fab svg {
-  width: 17px;
-  height: 17px;
-  flex-shrink: 0;
-}
-
-.back-fab span {
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .gesture-hint {
   position: fixed;
   z-index: 30;
@@ -653,14 +776,8 @@ html[data-theme='dark'] .letter {
     padding: 20px 16px 72px;
   }
 
-  .back-fab {
-    right: 16px;
-    bottom: 16px;
-    height: 40px;
-  }
-
-  .back-fab:not([hidden]) + .toast {
-    bottom: 68px;
+  .immersive-zone {
+    height: 80px;
   }
 
   .grid {
@@ -683,7 +800,8 @@ html[data-theme='dark'] .letter {
   .card,
   .toast,
   .app,
-  .back-fab {
+  .wallpaper-edge,
+  .immersive-zone::before {
     transition: none;
   }
 }

@@ -24,13 +24,18 @@ const lockBtn = document.getElementById('lockBtn');
 const lockText = document.getElementById('lockText');
 const themeBtn = document.getElementById('themeBtn');
 const toastEl = document.getElementById('toast');
-const backBtn = document.getElementById('backBtn');
-const backLabel = document.getElementById('backLabel');
+const immersiveZone = document.getElementById('immersiveZone');
 const gestureHint = document.getElementById('gestureHint');
 const groupsSection = document.getElementById('groups');
 const groupRow = document.getElementById('groupRow');
 const wallpaperEl = document.getElementById('wallpaper');
 const wallpaperBtn = document.getElementById('wallpaperBtn');
+const wallpaperPrev = document.getElementById('wallpaperPrev');
+const wallpaperNext = document.getElementById('wallpaperNext');
+const opacityBtn = document.getElementById('opacityBtn');
+const opacityPanel = document.getElementById('opacityPanel');
+const opacityRange = document.getElementById('opacityRange');
+const opacityValue = document.getElementById('opacityValue');
 
 const THEME_ORDER = ['system', 'light', 'dark'];
 const THEME_NAMES = {system: '跟随系统', light: '浅色', dark: '深色'};
@@ -67,7 +72,8 @@ const state = {
   theme: 'system',
   groups: [],
   wallpaper: 'none',
-  wallpaperUrl: ''
+  wallpaperUrl: '',
+  surfaceOpacity: 0.82
 };
 
 let renderToken = 0;
@@ -495,19 +501,6 @@ function updateLockButton() {
   }
 }
 
-function updateBackButton() {
-  if (!state.trail.length) {
-    backBtn.hidden = true;
-    return;
-  }
-  const parent = state.trail.length > 1 ? state.trail[state.trail.length - 2] : null;
-  backBtn.hidden = false;
-  backLabel.textContent = '返回上一级';
-  const destination = parent?.title || ROOT_TITLE;
-  backBtn.title = '返回 ' + destination + '（也可按住右键向左划）';
-  backBtn.setAttribute('aria-label', '返回 ' + destination);
-}
-
 async function folderExists(id) {
   if (!id) return true;
   try {
@@ -562,7 +555,6 @@ async function refresh() {
   renderCrumbs();
   renderGrid(entries);
   updateLockButton();
-  updateBackButton();
 }
 
 async function safeRefresh() {
@@ -578,7 +570,6 @@ async function safeRefresh() {
 
 function showError(error) {
   grid.hidden = true;
-  backBtn.hidden = true;
   empty.hidden = false;
   emptyTitle.textContent = '读取收藏夹失败';
   emptyHint.textContent = error?.message || '请确认扩展拥有书签权限后重试。';
@@ -689,7 +680,83 @@ function applyWallpaper() {
   }
   wallpaperBtn.dataset.active = state.wallpaper === 'random' ? 'true' : 'false';
   wallpaperBtn.setAttribute('aria-pressed', state.wallpaper === 'random' ? 'true' : 'false');
-  wallpaperBtn.title = state.wallpaper === 'random' ? '随机背景：开' : '随机背景：关';
+  wallpaperBtn.title = state.wallpaper === 'random' ? '背景图：开' : '背景图：关';
+}
+
+function applySurfaceOpacity(value) {
+  const opacity = Math.min(Math.max(Number(value) || 0.82, 0.3), 1);
+  const percent = Math.round(opacity * 100);
+  const topbar = Math.round(Math.min(Math.max(opacity * 0.52, 0.12), 0.6) * 100);
+  state.surfaceOpacity = opacity;
+  document.documentElement.style.setProperty('--surface-alpha', percent + '%');
+  document.documentElement.style.setProperty('--topbar-alpha', topbar + '%');
+  opacityRange.value = String(percent);
+  opacityValue.textContent = percent + '%';
+  return opacity;
+}
+
+function setOpacityPanel(open) {
+  opacityPanel.hidden = !open;
+  opacityBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+function setImmersive(active) {
+  if (active) {
+    document.documentElement.dataset.immersive = 'true';
+  } else {
+    delete document.documentElement.dataset.immersive;
+  }
+}
+
+const immersiveHover = new Set();
+let immersiveTimer;
+
+function refreshImmersive() {
+  window.clearTimeout(immersiveTimer);
+  if (immersiveHover.size) {
+    setImmersive(true);
+    return;
+  }
+  immersiveTimer = window.setTimeout(() => {
+    setImmersive(false);
+  }, 150);
+}
+
+function bindImmersive(element, key) {
+  element.addEventListener('mouseenter', () => {
+    immersiveHover.add(key);
+    refreshImmersive();
+  });
+  element.addEventListener('mouseleave', () => {
+    immersiveHover.delete(key);
+    refreshImmersive();
+  });
+}
+
+function bindLowerHide(element, key) {
+  const update = event => {
+    const lower = event.clientY >= window.innerHeight * 0.68;
+    element.dataset.lower = lower ? 'true' : 'false';
+    if (lower) {
+      immersiveHover.add(key);
+    } else {
+      immersiveHover.delete(key);
+    }
+    refreshImmersive();
+  };
+  element.addEventListener('mouseenter', update);
+  element.addEventListener('pointermove', update);
+  element.addEventListener('mouseleave', () => {
+    delete element.dataset.lower;
+    immersiveHover.delete(key);
+    refreshImmersive();
+  });
+}
+
+function exitImmersive() {
+  immersiveHover.clear();
+  window.clearTimeout(immersiveTimer);
+  setImmersive(false);
 }
 
 async function hasBingPermission() {
@@ -698,15 +765,6 @@ async function hasBingPermission() {
   } catch {
     return false;
   }
-}
-
-function shuffle(items) {
-  const result = [...items];
-  for (let index = result.length - 1; index > 0; index -= 1) {
-    const swap = Math.floor(Math.random() * (index + 1));
-    [result[index], result[swap]] = [result[swap], result[index]];
-  }
-  return result;
 }
 
 async function fetchBingWallpapers() {
@@ -735,59 +793,19 @@ async function fetchBingWallpapers() {
   return urls;
 }
 
-function buildWallpaperDeck(urls, lastUrl) {
-  const rest = urls.filter(url => url !== lastUrl);
-  const order = shuffle(rest);
-  if (lastUrl && urls.includes(lastUrl)) order.push(lastUrl);
-  return order.length ? order : shuffle(urls);
+function normalizeWallpaperState(value) {
+  if (!value || !Array.isArray(value.urls)) return null;
+  const urls = value.urls.filter(url => typeof url === 'string');
+  if (!urls.length) return null;
+  const index = Number.isInteger(value.index)
+    ? Math.min(Math.max(value.index, 0), urls.length - 1)
+    : 0;
+  return {at: Number(value.at) || 0, urls, index};
 }
 
-async function loadWallpaper() {
-  if (state.wallpaper !== 'random') return;
-  let deck = null;
-  try {
-    const stored = await storageGet({wallpaperState: null});
-    deck = stored.wallpaperState;
-  } catch {
-    deck = null;
-  }
-
-  const fresh = deck && Number(deck.at) && Date.now() - deck.at < WALLPAPER_CACHE_MS
-    && Array.isArray(deck.order) && Array.isArray(deck.urls);
-
-  if (!fresh || !deck.order.length) {
-    let urls = [];
-    try {
-      urls = await fetchBingWallpapers();
-    } catch {
-      urls = [];
-    }
-    if (!urls.length && Array.isArray(deck?.urls)) urls = deck.urls;
-    if (!urls.length) {
-      const allowed = await hasBingPermission();
-      toast(allowed
-        ? '背景图获取失败，请检查网络'
-        : '背景加载失败：请在扩展管理页重新加载扩展，并允许访问 Bing');
-      return;
-    }
-    deck = {
-      at: Date.now(),
-      urls,
-      order: buildWallpaperDeck(urls, deck?.lastUrl),
-      index: 0,
-      lastUrl: deck?.lastUrl || ''
-    };
-  }
-
-  if (deck.index >= deck.order.length) {
-    deck.order = buildWallpaperDeck(deck.urls, deck.lastUrl);
-    deck.index = 0;
-  }
-
-  const url = deck.order[deck.index];
+async function showWallpaper(deck) {
+  const url = deck.urls[deck.index];
   if (!url) return;
-  deck.index += 1;
-  deck.lastUrl = url;
   state.wallpaperUrl = url;
   applyWallpaper();
   try {
@@ -797,12 +815,66 @@ async function loadWallpaper() {
   }
 }
 
+async function loadWallpaper({advance = false} = {}) {
+  if (state.wallpaper !== 'random') return;
+  let deck = null;
+  try {
+    const stored = await storageGet({wallpaperState: null});
+    deck = normalizeWallpaperState(stored.wallpaperState);
+  } catch {
+    deck = null;
+  }
+
+  let created = false;
+  if (!deck || Date.now() - deck.at >= WALLPAPER_CACHE_MS) {
+    let urls = [];
+    try {
+      urls = await fetchBingWallpapers();
+    } catch {
+      urls = [];
+    }
+    if (!urls.length && deck?.urls) urls = deck.urls;
+    if (!urls.length) {
+      const allowed = await hasBingPermission();
+      toast(allowed
+        ? '背景图获取失败，请检查网络'
+        : '背景加载失败：请在扩展管理页重新加载扩展，并允许访问 Bing');
+      return;
+    }
+    deck = {at: Date.now(), urls, index: 0};
+    created = true;
+  }
+
+  if (advance && !created && deck.urls.length > 1) {
+    deck.index = (deck.index + 1) % deck.urls.length;
+  }
+  await showWallpaper(deck);
+}
+
+async function stepWallpaper(delta) {
+  if (state.wallpaper !== 'random') return;
+  let deck = null;
+  try {
+    const stored = await storageGet({wallpaperState: null});
+    deck = normalizeWallpaperState(stored.wallpaperState);
+  } catch {
+    deck = null;
+  }
+  if (!deck) {
+    await loadWallpaper();
+    return;
+  }
+  deck.index = (deck.index + delta + deck.urls.length) % deck.urls.length;
+  await showWallpaper(deck);
+}
+
 async function toggleWallpaper() {
   if (state.wallpaper === 'random') {
     state.wallpaper = 'none';
     state.wallpaperUrl = '';
+    exitImmersive();
     applyWallpaper();
-    toast('已关闭随机背景');
+    toast('已关闭背景图');
     try {
       await storageSet({wallpaperMode: 'none'});
     } catch {
@@ -813,7 +885,7 @@ async function toggleWallpaper() {
 
   state.wallpaper = 'random';
   applyWallpaper();
-  toast('已开启随机背景');
+  toast('已开启背景图');
   try {
     await storageSet({wallpaperMode: 'random'});
   } catch {
@@ -871,17 +943,18 @@ async function startFolder() {
 
 async function bootstrap() {
   try {
-    const stored = await storageGet({lockedFolderId: null, theme: 'system', savedGroups: [], wallpaperMode: 'none'});
+    const stored = await storageGet({lockedFolderId: null, theme: 'system', savedGroups: [], wallpaperMode: 'none', surfaceOpacity: 0.82});
     state.lockedId = typeof stored.lockedFolderId === 'string' ? stored.lockedFolderId : null;
     state.groups = normalizeGroups(stored.savedGroups);
     state.wallpaper = stored.wallpaperMode === 'random' ? 'random' : 'none';
+    applySurfaceOpacity(typeof stored.surfaceOpacity === 'number' ? stored.surfaceOpacity : 0.82);
     await setTheme(stored.theme, {persist: false});
     applyWallpaper();
     state.currentId = await startFolder();
     await refresh();
     renderGroups();
     document.body.dataset.ready = 'true';
-    if (state.wallpaper === 'random') loadWallpaper();
+    if (state.wallpaper === 'random') loadWallpaper({advance: true});
   } catch (error) {
     document.body.dataset.ready = 'true';
     showError(error);
@@ -889,12 +962,46 @@ async function bootstrap() {
 }
 
 lockBtn.addEventListener('click', handleLock);
-backBtn.addEventListener('click', navigateUp);
 themeBtn.addEventListener('click', () => {
   const next = THEME_ORDER[(THEME_ORDER.indexOf(state.theme) + 1) % THEME_ORDER.length];
   setTheme(next).catch(() => toast('主题设置保存失败'));
 });
 wallpaperBtn.addEventListener('click', toggleWallpaper);
+wallpaperPrev.addEventListener('click', () => stepWallpaper(-1));
+wallpaperNext.addEventListener('click', () => stepWallpaper(1));
+
+opacityBtn.addEventListener('click', event => {
+  event.stopPropagation();
+  setOpacityPanel(opacityPanel.hidden);
+});
+opacityPanel.addEventListener('click', event => event.stopPropagation());
+bindImmersive(immersiveZone, 'zone');
+bindLowerHide(wallpaperPrev, 'leftLower');
+bindLowerHide(wallpaperNext, 'rightLower');
+document.documentElement.addEventListener('mouseleave', exitImmersive);
+window.addEventListener('blur', exitImmersive);
+document.addEventListener('click', () => {
+  if (!opacityPanel.hidden) setOpacityPanel(false);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    if (!opacityPanel.hidden) setOpacityPanel(false);
+    exitImmersive();
+  }
+});
+
+let opacitySaveTimer;
+opacityRange.addEventListener('input', () => {
+  const opacity = applySurfaceOpacity(Number(opacityRange.value) / 100);
+  window.clearTimeout(opacitySaveTimer);
+  opacitySaveTimer = window.setTimeout(() => {
+    storageSet({surfaceOpacity: opacity}).catch(() => {});
+  }, 200);
+});
+opacityRange.addEventListener('change', () => {
+  window.clearTimeout(opacitySaveTimer);
+  storageSet({surfaceOpacity: state.surfaceOpacity}).catch(() => {});
+});
 
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
   if (state.theme === 'system') applyTheme();
@@ -909,8 +1016,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (changes.wallpaperMode) {
     state.wallpaper = changes.wallpaperMode.newValue === 'random' ? 'random' : 'none';
     state.wallpaperUrl = '';
+    exitImmersive();
     applyWallpaper();
     if (state.wallpaper === 'random') loadWallpaper();
+  }
+  if (changes.surfaceOpacity) {
+    applySurfaceOpacity(changes.surfaceOpacity.newValue);
   }
 });
 

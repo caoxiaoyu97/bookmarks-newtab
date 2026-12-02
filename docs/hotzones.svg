@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101722"/>
+      <stop offset="1" stop-color="#1b2431"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#4f7dff" stop-opacity=".42"/>
+      <stop offset="1" stop-color="#4f7dff" stop-opacity=".14"/>
+    </linearGradient>
+    <linearGradient id="bottom" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff6464" stop-opacity=".26"/>
+      <stop offset="1" stop-color="#ff6464" stop-opacity=".42"/>
+    </linearGradient>
+    <linearGradient id="overlap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffb45c" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#ffb45c" stop-opacity=".2"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#000" flood-opacity=".18"/>
+    </filter>
+  </defs>
+
+  <rect width="1600" height="900" fill="url(#bg)"/>
+  <rect width="1600" height="64" fill="#0d131c" opacity=".72"/>
+  <text x="40" y="40" fill="#e8edf7" font-family="Microsoft YaHei, Segoe UI, sans-serif" font-size="20" font-weight="600">新标签页 · 热区示意</text>
+
+  <g opacity=".16" fill="#dfe7f5">
+    <rect x="420" y="150" width="120" height="130" rx="16"/>
+    <rect x="560" y="150" width="120" height="130" rx="16"/>
+    <rect x="700" y="150" width="120" height="130" rx="16"/>
+    <rect x="840" y="150" width="120" height="130" rx="16"/>
+    <rect x="980" y="150" width="120" height="130" rx="16"/>
+    <rect x="1120" y="150" width="120" height="130" rx="16"/>
+    <rect x="420" y="300" width="120" height="130" rx="16"/>
+    <rect x="560" y="300" width="120" height="130" rx="16"/>
+    <rect x="700" y="300" width="120" height="130" rx="16"/>
+    <rect x="840" y="300" width="120" height="130" rx="16"/>
+    <rect x="980" y="300" width="120" height="130" rx="16"/>
+    <rect x="1120" y="300" width="120" height="130" rx="16"/>
+  </g>
+
+  <!-- 两侧大弧形：切换上一张/下一张 -->
+  <path d="M0,64 C170,170 250,370 226,520 C210,640 130,740 0,780 Z" fill="url(#side)" stroke="#7ea2ff" stroke-width="2"/>
+  <path d="M1600,64 C1430,170 1350,370 1374,520 C1390,640 1470,740 1600,780 Z" fill="url(#side)" stroke="#7ea2ff" stroke-width="2"/>
+
+  <!-- 底部弧形：只隐藏界面 -->
+  <path d="M0,806 C380,748 1220,748 1600,806 L1600,900 L0,900 Z" fill="url(#bottom)" stroke="#ff8a8a" stroke-width="2"/>
+
+  <!-- 大弧形靠下 32%：切换 + 隐藏 -->
+  <path d="M0,520 C150,590 176,690 0,780 Z" fill="url(#overlap)" stroke="#ffb45c" stroke-width="2"/>
+  <path d="M1600,520 C1450,590 1424,690 1600,780 Z" fill="url(#overlap)" stroke="#ffb45c" stroke-width="2"/>
+
+  <!-- 说明 -->
+  <g font-family="Microsoft YaHei, Segoe UI, sans-serif">
+    <g filter="url(#shadow)">
+      <rect x="225" y="215" width="286" height="76" rx="12" fill="#0f1622" opacity=".9"/>
+      <text x="245" y="246" fill="#dce5f7" font-size="17" font-weight="600">左右大弧形</text>
+      <text x="245" y="272" fill="#9fb2d6" font-size="14">点击：上一张 / 下一张</text>
+    </g>
+    <line x1="225" y1="253" x2="150" y2="330" stroke="#7ea2ff" stroke-width="1.5" stroke-dasharray="5 5"/>
+
+    <g filter="url(#shadow)">
+      <rect x="230" y="610" width="300" height="76" rx="12" fill="#0f1622" opacity=".9"/>
+      <text x="250" y="641" fill="#ffd8a8" font-size="17" font-weight="600">大弧形靠下约 32%</text>
+      <text x="250" y="667" fill="#d8c2a1" font-size="14">切换 + 隐藏界面</text>
+    </g>
+    <line x1="230" y1="648" x2="120" y2="690" stroke="#ffb45c" stroke-width="1.5" stroke-dasharray="5 5"/>
+
+    <g filter="url(#shadow)">
+      <rect x="625" y="790" width="350" height="70" rx="12" fill="#0f1622" opacity=".92"/>
+      <text x="650" y="820" fill="#ffc9c9" font-size="17" font-weight="600">底部整条弧形</text>
+      <text x="650" y="845" fill="#d8b5b5" font-size="14">只隐藏界面，保留照片</text>
+    </g>
+    <line x1="800" y1="790" x2="800" y2="768" stroke="#ff8a8a" stroke-width="1.5" stroke-dasharray="5 5"/>
+
+    <g transform="translate(1280,100)">
+      <rect x="0" y="0" width="260" height="132" rx="12" fill="#0f1622" opacity=".9"/>
+      <rect x="18" y="20" width="18" height="18" rx="4" fill="#4f7dff" opacity=".55"/>
+      <text x="46" y="35" fill="#c9d7f4" font-size="13">切换上一张/下一张</text>
+      <rect x="18" y="54" width="18" height="18" rx="4" fill="#ffb45c" opacity=".75"/>
+      <text x="46" y="69" fill="#e6d3b8" font-size="13">切换 + 隐藏界面</text>
+      <rect x="18" y="88" width="18" height="18" rx="4" fill="#ff6464" opacity=".65"/>
+      <text x="46" y="103" fill="#e6c3c3" font-size="13">只隐藏界面</text>
+    </g>
+  </g>
+</svg>

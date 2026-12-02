@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import http from 'node:http';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -23,6 +24,13 @@ let pageUrl = '';
 const report = {browser: 'Chrome', steps: [], startedAt: new Date().toISOString()};
 const profile = await mkdtemp(path.join(tmpdir(), 'bookmarks-newtab-'));
 await mkdir(resultsDir, {recursive: true});
+
+const groupServer = http.createServer((request, response) => {
+  response.writeHead(200, {'content-type': 'text/html; charset=utf-8'});
+  response.end('<!doctype html><title>Group Test</title><p>group test page</p>');
+});
+await new Promise(resolve => groupServer.listen(0, '127.0.0.1', resolve));
+const groupBase = 'http://127.0.0.1:' + groupServer.address().port + '/';
 
 let context;
 const pageErrors = [];
@@ -119,6 +127,7 @@ try {
   });
 
   await openNewTab(page);
+  assert.equal(await page.evaluate(() => Boolean(document.getElementById('backBtn'))), false);
   step('扩展加载并替换新标签页');
 
   const nativeTab = await context.newPage();
@@ -180,15 +189,6 @@ try {
   await page.screenshot({path: path.join(resultsDir, 'folder-light.png'), fullPage: true});
   step('文件夹下钻与面包屑');
 
-  assert.equal(await page.locator('#backBtn').isVisible(), true);
-  await page.click('#backBtn');
-  await waitCrumbs(page, ['全部收藏夹']);
-  await page.waitForFunction(id => document.activeElement?.dataset?.id === id, seeded.dev);
-  assert.equal(await page.locator('#backBtn').isHidden(), true);
-  await page.getByRole('button', {name: '打开文件夹 开发工具'}).click();
-  await waitCrumbs(page, ['全部收藏夹', '开发工具']);
-  step('右下角返回按钮回到上一级');
-
   await page.click('#lockBtn');
   await page.waitForFunction(() => document.querySelector('#lockText')?.textContent.trim() === '已锁定');
   assert.equal((await page.textContent('#lockText')).trim(), '已锁定');
@@ -197,6 +197,7 @@ try {
 
   const second = await context.newPage();
   await openNewTab(second);
+  assert.equal(await second.evaluate(() => Boolean(document.getElementById('backBtn'))), false);
   await waitCrumbs(second, ['全部收藏夹', '开发工具']);
   assert.deepEqual(await crumbLabels(second), ['全部收藏夹', '开发工具']);
   assert.deepEqual(await cardTitles(second), ['AI 工具', 'GitHub']);
@@ -335,6 +336,25 @@ try {
   assert.equal(await second.getAttribute('html', 'data-theme-mode'), 'system');
   step('主题回到跟随系统');
 
+  await second.click('#opacityBtn');
+  await second.waitForSelector('#opacityPanel:not([hidden])');
+  await second.evaluate(() => {
+    const range = document.getElementById('opacityRange');
+    range.value = '50';
+    range.dispatchEvent(new Event('input', {bubbles: true}));
+  });
+  await second.waitForFunction(() => {
+    return getComputedStyle(document.documentElement).getPropertyValue('--surface-alpha').trim() === '50%';
+  });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(await readStorage(second, 'surfaceOpacity'), 0.5);
+  await second.reload();
+  await ready(second);
+  assert.equal(await second.evaluate(() => {
+    return getComputedStyle(document.documentElement).getPropertyValue('--surface-alpha').trim();
+  }), '50%');
+  step('界面透明度调节与持久化');
+
   await second.route('https://cn.bing.com/HPImageArchive.aspx**', route => {
     const offset = new URL(route.request().url()).searchParams.get('idx');
     const images = offset === '8'
@@ -355,6 +375,8 @@ try {
   }
   await second.click('#wallpaperBtn');
   await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true');
+  assert.equal(await second.locator('#wallpaperPrev').isVisible(), true);
+  assert.equal(await second.locator('#wallpaperNext').isVisible(), true);
   const firstWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
   assert.match(firstWallpaper, /w[123]\.jpg/);
   assert.equal(await readStorage(second, 'wallpaperMode'), 'random');
@@ -372,6 +394,32 @@ try {
   const thirdWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
   assert.ok(![firstWallpaper, secondWallpaper].includes(thirdWallpaper));
 
+  await second.click('#wallpaperNext');
+  const wrappedWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
+  assert.equal(wrappedWallpaper, firstWallpaper);
+  await second.click('#wallpaperPrev');
+  const previousWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
+  assert.equal(previousWallpaper, thirdWallpaper);
+
+  await second.mouse.move(400, 680);
+  await second.waitForFunction(() => document.documentElement.dataset.immersive === 'true');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(await second.evaluate(() => getComputedStyle(document.getElementById('app')).opacity), '0');
+  await second.mouse.move(640, 240);
+  await second.waitForFunction(() => document.documentElement.dataset.immersive !== 'true');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(await second.evaluate(() => getComputedStyle(document.getElementById('app')).opacity), '1');
+
+  const beforeCorner = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
+  await second.mouse.move(20, 600);
+  await second.waitForFunction(() => document.documentElement.dataset.immersive === 'true');
+  await second.mouse.click(20, 600);
+  const afterCorner = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
+  assert.notEqual(afterCorner, beforeCorner);
+  await second.mouse.move(640, 240);
+  await second.waitForFunction(() => document.documentElement.dataset.immersive !== 'true');
+  step('底部弧形区隐藏界面与左右切换');
+
   assert.equal(await second.evaluate(url => new Promise(resolve => {
     const image = new Image();
     image.onload = () => resolve(true);
@@ -382,21 +430,21 @@ try {
   await second.click('#wallpaperBtn');
   await second.waitForFunction(() => document.documentElement.dataset.wallpaper !== 'true');
   assert.equal(await readStorage(second, 'wallpaperMode'), 'none');
-  step('随机背景开启、换图不重复、关闭');
+  step('背景图顺序播放、上一张/下一张、关闭');
 
-  const createdGroup = await second.evaluate(async () => {
+  const createdGroup = await second.evaluate(async base => {
     const call = (fn, ...args) => new Promise((resolve, reject) => {
       fn(...args, result => {
         if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
         else resolve(result);
       });
     });
-    const first = await call(chrome.tabs.create, {url: 'https://example.com/', active: false});
-    const secondTab = await call(chrome.tabs.create, {url: 'https://example.org/', active: false});
+    const first = await call(chrome.tabs.create, {url: base + 'a', active: false});
+    const secondTab = await call(chrome.tabs.create, {url: base + 'b', active: false});
     const groupId = await call(chrome.tabs.group, {tabIds: [first.id, secondTab.id]});
     await call(chrome.tabGroups.update, groupId, {title: 'AI监控', color: 'blue'});
     return {ids: [first.id, secondTab.id]};
-  });
+  }, groupBase);
   await second.waitForFunction(() => new Promise(resolve => {
     chrome.storage.local.get('savedGroups', value => {
       resolve(Array.isArray(value.savedGroups) && value.savedGroups.some(group => group.title === 'AI监控'));
@@ -470,5 +518,6 @@ try {
   process.exitCode = 1;
 } finally {
   await context?.close();
+  await new Promise(resolve => groupServer.close(resolve));
   await rm(profile, {recursive: true, force: true}).catch(() => {});
 }
