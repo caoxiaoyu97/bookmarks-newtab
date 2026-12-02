@@ -91,6 +91,9 @@ try {
   report.extensionId = extensionId;
   report.expectedId = expectedId;
   assert.equal(extensionId, expectedId, 'manifest key 应产出固定扩展 ID');
+  if (!context.serviceWorkers().length) {
+    await context.waitForEvent('serviceworker', {timeout: 5000}).catch(() => {});
+  }
   step('通过 CDP 加载扩展，ID 与 manifest key 一致');
 
   const page = await context.newPage();
@@ -317,6 +320,83 @@ try {
   await second.click('#themeBtn');
   assert.equal(await second.getAttribute('html', 'data-theme-mode'), 'system');
   step('主题回到跟随系统');
+
+  const createdGroup = await second.evaluate(async () => {
+    const call = (fn, ...args) => new Promise((resolve, reject) => {
+      fn(...args, result => {
+        if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+        else resolve(result);
+      });
+    });
+    const first = await call(chrome.tabs.create, {url: 'https://example.com/', active: false});
+    const secondTab = await call(chrome.tabs.create, {url: 'https://example.org/', active: false});
+    const groupId = await call(chrome.tabs.group, {tabIds: [first.id, secondTab.id]});
+    await call(chrome.tabGroups.update, groupId, {title: 'AI监控', color: 'blue'});
+    return {ids: [first.id, secondTab.id]};
+  });
+  await second.waitForFunction(() => new Promise(resolve => {
+    chrome.storage.local.get('savedGroups', value => {
+      resolve(Array.isArray(value.savedGroups) && value.savedGroups.some(group => group.title === 'AI监控'));
+    });
+  }), null, {timeout: 5000});
+  step('打开过的命名标签组自动记录');
+
+  await second.reload();
+  await ready(second);
+  await second.waitForSelector('#groups:not([hidden])');
+  assert.equal((await second.textContent('#groups .group-name')).trim(), 'AI监控');
+  await second.screenshot({path: path.join(resultsDir, 'groups.png'), fullPage: true});
+
+  await second.evaluate(ids => new Promise((resolve, reject) => {
+    chrome.tabs.remove(ids, () => {
+      if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+      else resolve();
+    });
+  }), createdGroup.ids);
+  await second.reload();
+  await ready(second);
+  assert.equal(await second.locator('#groups').isVisible(), true);
+  step('标签组关闭后磁贴仍然保留');
+
+  await second.getByRole('button', {name: '打开标签组 AI监控'}).click();
+  const waited = async () => second.waitForFunction(() => new Promise(resolve => {
+    chrome.tabGroups.query({title: 'AI监控'}, groups => {
+      if (!groups.length) return resolve(false);
+      chrome.tabs.query({groupId: groups[0].id}, tabs => resolve(tabs.length === 2));
+    });
+  }), null, {timeout: 5000});
+  await waited();
+  assert.equal(await second.evaluate(() => new Promise(resolve => {
+    chrome.tabGroups.query({title: 'AI监控'}, groups => {
+      if (!groups.length) return resolve(0);
+      chrome.tabs.query({groupId: groups[0].id}, tabs => resolve(tabs.length));
+    });
+  })), 2);
+
+  await second.bringToFront();
+  await second.getByRole('button', {name: '打开标签组 AI监控'}).click();
+  assert.equal(await second.evaluate(() => new Promise(resolve => {
+    chrome.tabGroups.query({title: 'AI监控'}, groups => {
+      if (!groups.length) return resolve(0);
+      chrome.tabs.query({groupId: groups[0].id}, tabs => resolve(tabs.length));
+    });
+  })), 2);
+  step('点击磁贴打开标签组，重复点击不重复开');
+
+  await second.evaluate(() => new Promise(resolve => {
+    chrome.tabGroups.query({title: 'AI监控'}, groups => {
+      if (!groups.length) return resolve();
+      chrome.tabs.query({groupId: groups[0].id}, tabs => {
+        chrome.tabs.remove(tabs.map(tab => tab.id), () => resolve());
+      });
+    });
+  }));
+  await second.bringToFront();
+  await second.reload();
+  await ready(second);
+  await second.getByRole('button', {name: '移除标签组 AI监控'}).click();
+  await second.waitForSelector('#groups', {state: 'hidden'});
+  step('移除标签组磁贴');
 
   assert.deepEqual(pageErrors, [], '页面不应有脚本错误');
   report.ok = true;

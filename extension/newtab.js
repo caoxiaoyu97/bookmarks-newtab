@@ -27,6 +27,8 @@ const toastEl = document.getElementById('toast');
 const backBtn = document.getElementById('backBtn');
 const backLabel = document.getElementById('backLabel');
 const gestureHint = document.getElementById('gestureHint');
+const groupsSection = document.getElementById('groups');
+const groupRow = document.getElementById('groupRow');
 
 const THEME_ORDER = ['system', 'light', 'dark'];
 const THEME_NAMES = {system: '跟随系统', light: '浅色', dark: '深色'};
@@ -35,6 +37,17 @@ const DEFAULT_ICON_SEEDS = [
   'http://favicon-newtab-unused.invalid/'
 ];
 const GESTURE_THRESHOLD = 42;
+const GROUP_COLORS = {
+  grey: '#9aa4b2',
+  blue: '#4a7aff',
+  red: '#e05252',
+  yellow: '#e0b23c',
+  green: '#3fa66a',
+  pink: '#e06a9a',
+  purple: '#8a6ae0',
+  cyan: '#3fb3c6',
+  orange: '#e08a3c'
+};
 const FOLDER_SVG =
   '<svg class="folder-glyph" viewBox="0 0 24 24" aria-hidden="true">' +
   '<path d="M2.8 7.5A2.7 2.7 0 0 1 5.5 4.8h3.3c.7 0 1.4.3 1.9.8l1.4 1.4h6.4a2.7 2.7 0 0 1 2.7 2.7v6.2a2.7 2.7 0 0 1-2.7 2.7H5.5a2.7 2.7 0 0 1-2.7-2.7V7.5Z" fill="currentColor" opacity=".9"/>' +
@@ -46,7 +59,8 @@ const state = {
   trail: [],
   currentId: ROOT_ID,
   lockedId: null,
-  theme: 'system'
+  theme: 'system',
+  groups: []
 };
 
 let renderToken = 0;
@@ -254,6 +268,126 @@ function renderGrid(entries) {
     emptyHint.textContent = state.currentId
       ? '在浏览器收藏夹里给这个文件夹添加网址后，这里会自动出现。'
       : '在浏览器收藏夹里添加网址后，这里会自动出现。';
+  }
+}
+
+function normalizeGroups(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  const groups = [];
+  for (const entry of value) {
+    if (!entry || typeof entry.title !== 'string') continue;
+    const title = entry.title.trim();
+    if (!title || seen.has(title)) continue;
+    const tabs = (Array.isArray(entry.tabs) ? entry.tabs : [])
+      .filter(tab => tab && typeof tab.url === 'string' && isSafeBookmarkUrl(tab.url))
+      .map(tab => ({title: typeof tab.title === 'string' ? tab.title : '', url: tab.url}));
+    if (!tabs.length) continue;
+    seen.add(title);
+    groups.push({
+      title,
+      color: typeof entry.color === 'string' ? entry.color : 'blue',
+      tabs
+    });
+    if (groups.length >= 30) break;
+  }
+  return groups;
+}
+
+function renderGroups() {
+  groupsSection.hidden = state.groups.length === 0;
+  const fragment = document.createDocumentFragment();
+  for (const group of state.groups) {
+    const tile = document.createElement('div');
+    tile.className = 'group-tile';
+    tile.dataset.title = group.title;
+    tile.style.setProperty('--group-color', GROUP_COLORS[group.color] || GROUP_COLORS.blue);
+
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'group-open';
+    open.title = '打开标签组 ' + group.title;
+    open.setAttribute('aria-label', '打开标签组 ' + group.title);
+
+    const dot = document.createElement('span');
+    dot.className = 'group-dot';
+    const name = document.createElement('span');
+    name.className = 'group-name';
+    name.textContent = group.title;
+    const count = document.createElement('span');
+    count.className = 'group-count';
+    count.textContent = String(group.tabs.length);
+    open.append(dot, name, count);
+    open.addEventListener('click', () => openGroup(group));
+
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'group-remove';
+    remove.textContent = '×';
+    remove.title = '移除 ' + group.title;
+    remove.setAttribute('aria-label', '移除标签组 ' + group.title);
+    remove.addEventListener('click', () => removeGroup(group.title));
+
+    tile.append(open, remove);
+    fragment.append(tile);
+  }
+  groupRow.replaceChildren(fragment);
+}
+
+async function openGroup(group) {
+  try {
+    const openGroups = await call(chrome.tabGroups.query.bind(chrome.tabGroups), {title: group.title});
+    for (const current of openGroups) {
+      const tabs = await call(chrome.tabs.query.bind(chrome.tabs), {groupId: current.id});
+      if (tabs.length) {
+        await call(chrome.tabs.update.bind(chrome.tabs), tabs[0].id, {active: true});
+        toast('已切换到 ' + group.title);
+        return;
+      }
+    }
+
+    const tabIds = [];
+    for (const item of group.tabs) {
+      if (!isSafeBookmarkUrl(item.url)) continue;
+      try {
+        const tab = await call(chrome.tabs.create.bind(chrome.tabs), {url: item.url, active: false});
+        tabIds.push(tab.id);
+      } catch {
+        // Skip a single bad URL and keep opening the rest of the group.
+      }
+    }
+    if (!tabIds.length) {
+      toast('这个标签组没有可打开的网址');
+      return;
+    }
+    const groupId = await call(chrome.tabs.group.bind(chrome.tabs), {tabIds});
+    await call(chrome.tabGroups.update.bind(chrome.tabGroups), groupId, {
+      title: group.title,
+      color: group.color || 'blue'
+    });
+    await call(chrome.tabs.update.bind(chrome.tabs), tabIds[0], {active: true});
+    toast('已打开 ' + group.title + '（' + tabIds.length + ' 个标签）');
+  } catch (error) {
+    toast('打开标签组失败：' + error.message);
+  }
+}
+
+async function removeGroup(title) {
+  try {
+    const openGroups = await call(chrome.tabGroups.query.bind(chrome.tabGroups), {title});
+    if (openGroups.length) {
+      toast('请先关闭这个标签组再移除');
+      return;
+    }
+  } catch {
+    // If the group cannot be checked, allow removing the local tile.
+  }
+  state.groups = state.groups.filter(group => group.title !== title);
+  renderGroups();
+  try {
+    await storageSet({savedGroups: state.groups});
+  } catch {
+    toast('移除标签组失败');
   }
 }
 
@@ -563,11 +697,13 @@ async function startFolder() {
 
 async function bootstrap() {
   try {
-    const stored = await storageGet({lockedFolderId: null, theme: 'system'});
+    const stored = await storageGet({lockedFolderId: null, theme: 'system', savedGroups: []});
     state.lockedId = typeof stored.lockedFolderId === 'string' ? stored.lockedFolderId : null;
+    state.groups = normalizeGroups(stored.savedGroups);
     await setTheme(stored.theme, {persist: false});
     state.currentId = await startFolder();
     await refresh();
+    renderGroups();
     document.body.dataset.ready = 'true';
   } catch (error) {
     document.body.dataset.ready = 'true';
@@ -584,6 +720,12 @@ themeBtn.addEventListener('click', () => {
 
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
   if (state.theme === 'system') applyTheme();
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes.savedGroups) return;
+  state.groups = normalizeGroups(changes.savedGroups.newValue);
+  renderGroups();
 });
 
 bindBookmarkEvents();

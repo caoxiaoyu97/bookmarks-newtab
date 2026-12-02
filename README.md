@@ -14,7 +14,8 @@
 - 收藏夹新增、删除、重命名、移动、排序后，已打开的页面自动刷新。
 - 锁定文件夹被删除时自动回退根目录并清除锁定，被移动时锁定继续有效。
 - 深色、浅色、跟随系统三种主题，选择会被记住。
-- 仅申请 `bookmarks`、`storage`、`favicon` 三个权限，不请求任何第三方图标服务，不加载远程代码。
+- 打开过的命名标签组会自动收录成磁贴，新标签页一键重开并还原组名与颜色，重复点击只聚焦已有组。
+- 不请求任何第三方图标服务，不加载远程代码。
 
 ## 安装
 
@@ -58,14 +59,18 @@
 | `bookmarks` | 读取收藏夹树，监听变更 |
 | `storage` | 保存锁定文件夹 ID 与主题偏好 |
 | `favicon` | 通过浏览器本地 `/_favicon/` 接口取网站图标 |
+| `tabs` | 读取标签组内标签的网址与标题，用于生成组磁贴 |
+| `tabGroups` | 查询打开的标签组，重开时还原组名与颜色 |
 
-没有 host 权限，没有 `tabs`、`debugger`、`history`，没有网络请求。
+没有 host 权限，没有 `debugger`、`history`，没有网络请求。
+
+标签组磁贴只保存在本机 `chrome.storage.local`，只记录有名称的标签组，最多 30 组，不会上传。删除磁贴前需要先关闭该标签组，避免被重新收录。
 
 ## 兼容性
 
 | 项目 | 状态 |
 | --- | --- |
-| Chrome 158 | 已实测，20 个端到端场景通过 |
+| Chrome 158 | 已实测，24 个端到端场景通过 |
 | Edge（Chromium） | 代码按共同 API 编写，本机未安装 Edge，未实测 |
 | 隐身 / InPrivate | 浏览器不允许扩展接管，属预期行为 |
 
@@ -77,6 +82,8 @@ Edge 与 Chrome 共用 `chrome.bookmarks`、`chrome.storage`、`chrome.runtime.g
 - 书签里的 `javascript:`、`data:` 地址会显示为不可点击卡片，避免在扩展页面执行脚本。
 - 新标签页被其它扩展占用时，需要手动停用其中一个。
 - 企业策略可能禁止新标签页覆盖。
+- 已保存但从未打开过的标签组读不到，需要打开一次才会被收录。
+- 磁贴是收录时的快照。原标签组之后增删网址不会自动同步，重新打开该组即可更新。
 
 ## 开发
 
@@ -85,7 +92,7 @@ Edge 与 Chrome 共用 `chrome.bookmarks`、`chrome.storage`、`chrome.runtime.g
 ```powershell
 npm install
 npm test          # 纯逻辑单元测试
-npm run test:e2e  # 真实 Chrome 加载扩展，20 个场景
+npm run test:e2e  # 真实 Chrome 加载扩展，24 个场景
 npm run package   # 生成 dist/bookmarks-newtab-<version>.zip
 ```
 
@@ -102,6 +109,7 @@ extension/            可直接加载的扩展目录
   newtab.css          网格、面包屑、主题样式
   newtab.js           书签读取、导航、锁定、实时刷新
   bookmark-model.js   可单测的纯逻辑
+  background.js       标签组自动收录与存储
   icons/              16/32/48/128 图标
 tests/                单元测试与 Chrome 端到端测试
 scripts/              图标生成与打包脚本
