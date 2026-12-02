@@ -29,6 +29,8 @@ const backLabel = document.getElementById('backLabel');
 const gestureHint = document.getElementById('gestureHint');
 const groupsSection = document.getElementById('groups');
 const groupRow = document.getElementById('groupRow');
+const wallpaperEl = document.getElementById('wallpaper');
+const wallpaperBtn = document.getElementById('wallpaperBtn');
 
 const THEME_ORDER = ['system', 'light', 'dark'];
 const THEME_NAMES = {system: '跟随系统', light: '浅色', dark: '深色'};
@@ -37,6 +39,8 @@ const DEFAULT_ICON_SEEDS = [
   'http://favicon-newtab-unused.invalid/'
 ];
 const GESTURE_THRESHOLD = 42;
+const BING_WALLPAPER_URL = 'https://cn.bing.com/HPImageArchive.aspx?format=js&idx=0&n=8&mkt=zh-CN';
+const WALLPAPER_CACHE_MS = 6 * 60 * 60 * 1000;
 const GROUP_COLORS = {
   grey: '#9aa4b2',
   blue: '#4a7aff',
@@ -60,7 +64,9 @@ const state = {
   currentId: ROOT_ID,
   lockedId: null,
   theme: 'system',
-  groups: []
+  groups: [],
+  wallpaper: 'none',
+  wallpaperUrl: ''
 };
 
 let renderToken = 0;
@@ -672,6 +678,78 @@ async function setTheme(theme, {persist = true} = {}) {
   if (persist) await storageSet({theme: state.theme});
 }
 
+function applyWallpaper() {
+  const active = state.wallpaper === 'random' && Boolean(state.wallpaperUrl);
+  document.documentElement.dataset.wallpaper = active ? 'true' : 'false';
+  if (active) {
+    wallpaperEl.style.setProperty('--wallpaper-image', 'url("' + state.wallpaperUrl.replace(/"/g, '%22') + '")');
+  } else {
+    wallpaperEl.style.removeProperty('--wallpaper-image');
+  }
+  wallpaperBtn.dataset.active = state.wallpaper === 'random' ? 'true' : 'false';
+  wallpaperBtn.setAttribute('aria-pressed', state.wallpaper === 'random' ? 'true' : 'false');
+  wallpaperBtn.title = state.wallpaper === 'random' ? '随机背景：开' : '随机背景：关';
+}
+
+async function loadWallpaper() {
+  if (state.wallpaper !== 'random') return;
+  let cache = null;
+  try {
+    const stored = await storageGet({wallpaperCache: null});
+    cache = stored.wallpaperCache;
+  } catch {
+    cache = null;
+  }
+  let urls = Array.isArray(cache?.urls) ? cache.urls.filter(url => typeof url === 'string') : [];
+  const fresh = cache && Number(cache.at) && Date.now() - cache.at < WALLPAPER_CACHE_MS;
+
+  if (!fresh || !urls.length) {
+    try {
+      const response = await fetch(BING_WALLPAPER_URL, {cache: 'no-store'});
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const data = await response.json();
+      urls = (Array.isArray(data.images) ? data.images : [])
+        .map(image => typeof image?.url === 'string' ? new URL(image.url, 'https://cn.bing.com').href : null)
+        .filter(Boolean);
+      if (urls.length) await storageSet({wallpaperCache: {at: Date.now(), urls}});
+    } catch {
+      if (!urls.length) {
+        toast('背景图获取失败，保留当前配色');
+        return;
+      }
+    }
+  }
+
+  if (!urls.length) return;
+  state.wallpaperUrl = urls[Math.floor(Math.random() * urls.length)];
+  applyWallpaper();
+}
+
+async function toggleWallpaper() {
+  if (state.wallpaper === 'random') {
+    state.wallpaper = 'none';
+    state.wallpaperUrl = '';
+    applyWallpaper();
+    toast('已关闭随机背景');
+    try {
+      await storageSet({wallpaperMode: 'none'});
+    } catch {
+      // The page still looks right for this tab.
+    }
+    return;
+  }
+
+  state.wallpaper = 'random';
+  applyWallpaper();
+  toast('已开启随机背景');
+  try {
+    await storageSet({wallpaperMode: 'random'});
+  } catch {
+    // Keep the current tab usable even if persistence fails.
+  }
+  await loadWallpaper();
+}
+
 async function handleLock() {
   state.lockedId = state.currentId;
   try {
@@ -721,14 +799,17 @@ async function startFolder() {
 
 async function bootstrap() {
   try {
-    const stored = await storageGet({lockedFolderId: null, theme: 'system', savedGroups: []});
+    const stored = await storageGet({lockedFolderId: null, theme: 'system', savedGroups: [], wallpaperMode: 'none'});
     state.lockedId = typeof stored.lockedFolderId === 'string' ? stored.lockedFolderId : null;
     state.groups = normalizeGroups(stored.savedGroups);
+    state.wallpaper = stored.wallpaperMode === 'random' ? 'random' : 'none';
     await setTheme(stored.theme, {persist: false});
+    applyWallpaper();
     state.currentId = await startFolder();
     await refresh();
     renderGroups();
     document.body.dataset.ready = 'true';
+    if (state.wallpaper === 'random') loadWallpaper();
   } catch (error) {
     document.body.dataset.ready = 'true';
     showError(error);
@@ -741,15 +822,24 @@ themeBtn.addEventListener('click', () => {
   const next = THEME_ORDER[(THEME_ORDER.indexOf(state.theme) + 1) % THEME_ORDER.length];
   setTheme(next).catch(() => toast('主题设置保存失败'));
 });
+wallpaperBtn.addEventListener('click', toggleWallpaper);
 
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
   if (state.theme === 'system') applyTheme();
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== 'local' || !changes.savedGroups) return;
-  state.groups = normalizeGroups(changes.savedGroups.newValue);
-  renderGroups();
+  if (area !== 'local') return;
+  if (changes.savedGroups) {
+    state.groups = normalizeGroups(changes.savedGroups.newValue);
+    renderGroups();
+  }
+  if (changes.wallpaperMode) {
+    state.wallpaper = changes.wallpaperMode.newValue === 'random' ? 'random' : 'none';
+    state.wallpaperUrl = '';
+    applyWallpaper();
+    if (state.wallpaper === 'random') loadWallpaper();
+  }
 });
 
 bindBookmarkEvents();

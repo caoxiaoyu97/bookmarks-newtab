@@ -69,20 +69,16 @@ async function readStorage(page, key) {
   }), key);
 }
 
-async function waitForExamplePages(expected) {
-  const deadline = Date.now() + 5000;
+async function waitForExampleTabCount(page, expected) {
+  const deadline = Date.now() + 8000;
   while (Date.now() < deadline) {
-    const count = context.pages().filter(page => {
-      try {
-        return /example\.(com|org)/.test(page.url());
-      } catch {
-        return false;
-      }
-    }).length;
+    const count = await page.evaluate(() => new Promise(resolve => {
+      chrome.tabs.query({url: ['https://example.com/*', 'https://example.org/*']}, tabs => resolve(tabs.length));
+    }));
     if (count === expected) return;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
-  assert.fail('未等到标签页打开');
+  assert.fail('example tabs count did not reach ' + expected);
 }
 
 try {
@@ -337,6 +333,36 @@ try {
   assert.equal(await second.getAttribute('html', 'data-theme-mode'), 'system');
   step('主题回到跟随系统');
 
+  await second.route('https://cn.bing.com/HPImageArchive.aspx**', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({images: [{url: '/wallpaper-test.jpg'}]})
+  }));
+  await second.route('https://cn.bing.com/wallpaper-test.jpg', route => route.fulfill({
+    status: 200,
+    contentType: 'image/jpeg',
+    path: path.join(root, 'docs/preview.jpg')
+  }));
+  await second.click('#wallpaperBtn');
+  await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true');
+  assert.equal(await second.evaluate(() => new Promise(resolve => {
+    const url = getComputedStyle(document.getElementById('wallpaper')).backgroundImage.slice(5, -2);
+    const image = new Image();
+    image.onload = () => resolve(true);
+    image.onerror = () => resolve(false);
+    image.src = url;
+  })), true);
+  assert.equal(await readStorage(second, 'wallpaperMode'), 'random');
+  assert.match(
+    await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image')),
+    /wallpaper-test\.jpg/
+  );
+  await second.screenshot({path: path.join(resultsDir, 'wallpaper.png'), fullPage: true});
+  await second.click('#wallpaperBtn');
+  await second.waitForFunction(() => document.documentElement.dataset.wallpaper !== 'true');
+  assert.equal(await readStorage(second, 'wallpaperMode'), 'none');
+  step('随机背景开启与关闭');
+
   const createdGroup = await second.evaluate(async () => {
     const call = (fn, ...args) => new Promise((resolve, reject) => {
       fn(...args, result => {
@@ -386,16 +412,15 @@ try {
   const groupTabIds = await second.evaluate(() => new Promise(resolve => {
     chrome.storage.local.get('groupTabs', value => resolve(value.groupTabs['AI监控']));
   }));
-  await waitForExamplePages(2);
+  await waitForExampleTabCount(second, 2);
   assert.equal(await second.evaluate(() => new Promise(resolve => {
     chrome.windows.getAll({}, windows => resolve(windows.length));
   })), windowsBefore);
-  assert.equal(context.pages().filter(open => /example\.(com|org)/.test(open.url())).length, 2);
 
   await second.bringToFront();
   await second.getByRole('button', {name: '打开标签组 AI监控'}).click();
   await new Promise(resolve => setTimeout(resolve, 300));
-  assert.equal(context.pages().filter(open => /example\.(com|org)/.test(open.url())).length, 2);
+  await waitForExampleTabCount(second, 2);
   step('点击磁贴在当前窗口打开，重复点击不重复开');
 
   await second.evaluate(ids => new Promise(resolve => {

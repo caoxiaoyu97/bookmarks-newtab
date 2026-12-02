@@ -56,9 +56,38 @@ body {
   font-family: 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
+  position: relative;
+}
+
+.wallpaper {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  display: none;
+  background-color: var(--bg);
+  background-image: var(--wallpaper-image, none);
+  background-position: center;
+  background-size: cover;
+}
+
+html[data-wallpaper='true'] .wallpaper {
+  display: block;
+}
+
+.wallpaper::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg) 45%, transparent),
+    color-mix(in srgb, var(--bg) 18%, transparent)
+  );
 }
 
 .app {
+  position: relative;
+  z-index: 1;
   opacity: 0;
   transition: opacity 0.18s ease;
 }
@@ -205,6 +234,36 @@ body[data-ready='true'] .app {
   color: var(--text-soft);
   cursor: pointer;
   padding: 0;
+}
+
+.wallpaper-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--text-soft);
+  cursor: pointer;
+  padding: 0;
+}
+
+.wallpaper-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
+.wallpaper-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.wallpaper-btn[data-active='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .theme-btn:hover {

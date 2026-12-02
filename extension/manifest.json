@@ -6,8 +6,15 @@
   "minimum_chrome_version": "102",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAp3363wx9Z0ox6QsvVAC3+NHRPGK5ISjW/S3ZWex3G/T8c16HRn5Q+RK5s1vzWb6PeMrTrqGAXNwszuyBvj8bbnE7GVd2etsC4RrZq4WnKfdMdTk7hcImPf8Is72bgldaEIrxiRSHkpbrRStgCdhtLBdRuf1ITkF5Wn5QAKHkCBlnMNZdMY+r0ICLIqIkfi+eSAa8g5xApdT4ge6OLgwtgfW83gHoZvblHsDiKD/6MX4lzpTJh8k9oyLqNGCFbDz+E1NZXEWuPaS7F7nDpMkDggIoJSrXk8oRqEzkSrhu8o9/H8edXur5+m2LFswPRgCSY1TiWSPQjcAgEkCnGqAn0QIDAQAB",
   "permissions": ["bookmarks", "storage", "favicon", "tabs", "tabGroups"],
+  "host_permissions": [
+    "https://cn.bing.com/*",
+    "https://www.bing.com/*"
+  ],
   "background": {
     "service_worker": "background.js"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' data: https://cn.bing.com https://www.bing.com"
   },
   "chrome_url_overrides": {
     "newtab": "newtab.html"
