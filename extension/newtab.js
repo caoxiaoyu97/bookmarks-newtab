@@ -346,27 +346,36 @@ async function openGroup(group) {
       }
     }
 
-    const tabIds = [];
-    for (const item of group.tabs) {
-      if (!isSafeBookmarkUrl(item.url)) continue;
+    const stored = await storageGet({groupWindows: {}});
+    const windows = stored.groupWindows && typeof stored.groupWindows === 'object'
+      ? {...stored.groupWindows}
+      : {};
+    const existingWindowId = windows[group.title];
+    if (typeof existingWindowId === 'number') {
       try {
-        const tab = await call(chrome.tabs.create.bind(chrome.tabs), {url: item.url, active: false});
-        tabIds.push(tab.id);
+        await call(chrome.windows.get.bind(chrome.windows), existingWindowId);
+        await call(chrome.windows.update.bind(chrome.windows), existingWindowId, {focused: true});
+        toast('已切换到 ' + group.title + ' 窗口');
+        return;
       } catch {
-        // Skip a single bad URL and keep opening the rest of the group.
+        delete windows[group.title];
       }
     }
-    if (!tabIds.length) {
+
+    const urls = group.tabs.map(item => item.url).filter(isSafeBookmarkUrl);
+    if (!urls.length) {
       toast('这个标签组没有可打开的网址');
       return;
     }
-    const groupId = await call(chrome.tabs.group.bind(chrome.tabs), {tabIds});
-    await call(chrome.tabGroups.update.bind(chrome.tabGroups), groupId, {
-      title: group.title,
-      color: group.color || 'blue'
-    });
-    await call(chrome.tabs.update.bind(chrome.tabs), tabIds[0], {active: true});
-    toast('已打开 ' + group.title + '（' + tabIds.length + ' 个标签）');
+
+    // Opening a new window keeps this group out of Chrome's tab strip, so the
+    // browser's "pin new groups to the bookmarks bar" feature cannot add copies.
+    const created = await call(chrome.windows.create.bind(chrome.windows), {url: urls, focused: true});
+    if (created?.id !== undefined) {
+      windows[group.title] = created.id;
+      await storageSet({groupWindows: windows});
+    }
+    toast('已在新窗口打开 ' + group.title + '（' + urls.length + ' 个标签）');
   } catch (error) {
     toast('打开标签组失败：' + error.message);
   }
@@ -726,6 +735,24 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes.savedGroups) return;
   state.groups = normalizeGroups(changes.savedGroups.newValue);
   renderGroups();
+});
+
+chrome.windows.onRemoved.addListener(async windowId => {
+  try {
+    const stored = await storageGet({groupWindows: {}});
+    if (!stored.groupWindows || typeof stored.groupWindows !== 'object') return;
+    const windows = {...stored.groupWindows};
+    let changed = false;
+    for (const [title, id] of Object.entries(windows)) {
+      if (id === windowId) {
+        delete windows[title];
+        changed = true;
+      }
+    }
+    if (changed) await storageSet({groupWindows: windows});
+  } catch {
+    // A stale window id is harmless: the next click simply opens a new window.
+  }
 });
 
 bindBookmarkEvents();
