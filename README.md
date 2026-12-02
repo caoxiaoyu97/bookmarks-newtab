@@ -90,6 +90,7 @@ Edge 与 Chrome 共用 `chrome.bookmarks`、`chrome.storage`、`chrome.runtime.g
 - 磁贴是收录时的快照。原标签组之后增删网址不会自动同步，重新打开该组即可更新。
 - 磁贴刻意不创建 Chrome 标签组，因为 Chrome 会把新建的组自动固定到书签栏，造成重复条目。
 - 随机背景依赖 Bing 接口；离线或接口不可用时退回原来的渐变配色。
+- 新增或修改 host 权限后，必须在 `chrome://extensions` 点扩展卡片上的“重新加载”，只刷新标签页不会生效。
 
 ## 开发
 

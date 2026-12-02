@@ -40,6 +40,7 @@ const DEFAULT_ICON_SEEDS = [
 ];
 const GESTURE_THRESHOLD = 42;
 const BING_WALLPAPER_URL = 'https://cn.bing.com/HPImageArchive.aspx?format=js&idx=0&n=8&mkt=zh-CN';
+const BING_ORIGINS = ['https://cn.bing.com/*', 'https://www.bing.com/*'];
 const WALLPAPER_CACHE_MS = 6 * 60 * 60 * 1000;
 const GROUP_COLORS = {
   grey: '#9aa4b2',
@@ -691,6 +692,14 @@ function applyWallpaper() {
   wallpaperBtn.title = state.wallpaper === 'random' ? '随机背景：开' : '随机背景：关';
 }
 
+async function hasBingPermission() {
+  try {
+    return await chrome.permissions.contains({origins: BING_ORIGINS});
+  } catch {
+    return false;
+  }
+}
+
 async function loadWallpaper() {
   if (state.wallpaper !== 'random') return;
   let cache = null;
@@ -714,7 +723,10 @@ async function loadWallpaper() {
       if (urls.length) await storageSet({wallpaperCache: {at: Date.now(), urls}});
     } catch {
       if (!urls.length) {
-        toast('背景图获取失败，保留当前配色');
+        const allowed = await hasBingPermission();
+        toast(allowed
+          ? '背景图获取失败，请检查网络'
+          : '背景加载失败：请在扩展管理页重新加载扩展，并允许访问 Bing');
         return;
       }
     }
