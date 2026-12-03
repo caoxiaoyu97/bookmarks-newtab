@@ -975,6 +975,21 @@ async function showWallpaper(deck) {
   }
   state.wallpaperUrl = url;
   applyWallpaper();
+  watchArchiveImage(deck);
+}
+
+let archiveImageFailed = false;
+
+function watchArchiveImage(deck) {
+  if (!deck.month || archiveImageFailed) return;
+  const probe = new Image();
+  probe.onerror = () => {
+    if (archiveImageFailed || state.wallpaper !== 'random') return;
+    archiveImageFailed = true;
+    toast('背景图被浏览器拦截，已改用 Bing 官方图源；重新加载扩展可恢复');
+    loadWallpaperUnlocked().catch(() => {});
+  };
+  probe.src = deck.currentUrl;
 }
 
 async function withWallpaperLock(task) {
@@ -1007,7 +1022,7 @@ async function loadWallpaperUnlocked() {
     deck = null;
   }
 
-  const search = await findNewestUnseen(months, seen);
+  const search = archiveImageFailed ? {found: null, hasData: false} : await findNewestUnseen(months, seen);
   if (search.found) {
     const found = search.found;
     deck = {
