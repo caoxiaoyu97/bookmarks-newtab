@@ -9,7 +9,9 @@ import { chromium } from 'playwright-core';
 const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const root = path.resolve(import.meta.dirname, '..');
 const extensionPath = path.join(root, 'extension');
-const resultsDir = path.join(root, 'test-results');
+const resultsDir = process.env.E2E_RESULTS
+  ? path.resolve(process.env.E2E_RESULTS)
+  : path.join(root, 'test-results');
 
 const manifest = JSON.parse(await readFile(path.join(extensionPath, 'manifest.json'), 'utf8'));
 
@@ -400,6 +402,12 @@ try {
   await second.click('#wallpaperPrev');
   const previousWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
   assert.equal(previousWallpaper, thirdWallpaper);
+
+  await second.reload();
+  await ready(second);
+  await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true');
+  const noRepeatWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
+  assert.equal(noRepeatWallpaper, thirdWallpaper);
 
   await second.mouse.move(400, 680);
   await second.waitForFunction(() => document.documentElement.dataset.immersive === 'true');

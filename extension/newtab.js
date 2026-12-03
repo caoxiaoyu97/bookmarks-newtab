@@ -800,16 +800,45 @@ function normalizeWallpaperState(value) {
   const index = Number.isInteger(value.index)
     ? Math.min(Math.max(value.index, 0), urls.length - 1)
     : 0;
-  return {at: Number(value.at) || 0, urls, index};
+  return {
+    at: Number(value.at) || 0,
+    urls,
+    index,
+    currentUrl: typeof value.currentUrl === 'string' ? value.currentUrl : ''
+  };
+}
+
+function wallpaperKey(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.searchParams.get('id') || parsed.origin + parsed.pathname;
+  } catch {
+    return url;
+  }
+}
+
+function nextUnseenIndex(deck, seen) {
+  for (let step = 1; step <= deck.urls.length; step += 1) {
+    const index = (deck.index + step) % deck.urls.length;
+    if (!seen.has(wallpaperKey(deck.urls[index]))) return index;
+  }
+  return -1;
 }
 
 async function showWallpaper(deck) {
   const url = deck.urls[deck.index];
   if (!url) return;
+  deck.currentUrl = url;
   state.wallpaperUrl = url;
   applyWallpaper();
   try {
-    await storageSet({wallpaperState: deck});
+    const stored = await storageGet({seenWallpapers: []});
+    const seen = Array.isArray(stored.seenWallpapers)
+      ? stored.seenWallpapers.filter(key => typeof key === 'string')
+      : [];
+    const key = wallpaperKey(url);
+    if (!seen.includes(key)) seen.push(key);
+    await storageSet({wallpaperState: deck, seenWallpapers: seen.slice(-500)});
   } catch {
     // The current tab still shows the selected image.
   }
@@ -818,9 +847,11 @@ async function showWallpaper(deck) {
 async function loadWallpaper({advance = false} = {}) {
   if (state.wallpaper !== 'random') return;
   let deck = null;
+  let seen = new Set();
   try {
-    const stored = await storageGet({wallpaperState: null});
+    const stored = await storageGet({wallpaperState: null, seenWallpapers: []});
     deck = normalizeWallpaperState(stored.wallpaperState);
+    seen = new Set(Array.isArray(stored.seenWallpapers) ? stored.seenWallpapers : []);
   } catch {
     deck = null;
   }
@@ -841,12 +872,43 @@ async function loadWallpaper({advance = false} = {}) {
         : '背景加载失败：请在扩展管理页重新加载扩展，并允许访问 Bing');
       return;
     }
-    deck = {at: Date.now(), urls, index: 0};
+    deck = {
+      at: Date.now(),
+      urls,
+      index: 0,
+      currentUrl: deck?.currentUrl || ''
+    };
     created = true;
   }
 
-  if (advance && !created && deck.urls.length > 1) {
-    deck.index = (deck.index + 1) % deck.urls.length;
+  if (created) {
+    const firstUnseen = deck.urls.findIndex(url => !seen.has(wallpaperKey(url)));
+    if (firstUnseen === -1) {
+      if (deck.currentUrl) {
+        state.wallpaperUrl = deck.currentUrl;
+        applyWallpaper();
+        try {
+          await storageSet({wallpaperState: deck});
+        } catch {
+          // Keep the current image even if the cache timestamp cannot be saved.
+        }
+        return;
+      }
+      deck.index = 0;
+    } else {
+      deck.index = firstUnseen;
+    }
+  } else if (advance && deck.urls.length > 1) {
+    const next = nextUnseenIndex(deck, seen);
+    if (next === -1) {
+      if (deck.currentUrl) {
+        state.wallpaperUrl = deck.currentUrl;
+        applyWallpaper();
+        return;
+      }
+    } else {
+      deck.index = next;
+    }
   }
   await showWallpaper(deck);
 }
