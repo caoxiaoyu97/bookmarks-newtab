@@ -200,6 +200,7 @@ try {
   const second = await context.newPage();
   await openNewTab(second);
   assert.equal(await second.evaluate(() => Boolean(document.getElementById('backBtn'))), false);
+  await page.close();
   await waitCrumbs(second, ['全部收藏夹', '开发工具']);
   assert.deepEqual(await crumbLabels(second), ['全部收藏夹', '开发工具']);
   assert.deepEqual(await cardTitles(second), ['AI 工具', 'GitHub']);
@@ -357,6 +358,9 @@ try {
   }), '50%');
   step('界面透明度调节与持久化');
 
+  for (const open of context.pages()) {
+    if (open !== second) await open.close();
+  }
   await second.route('https://cn.bing.com/HPImageArchive.aspx**', route => {
     const offset = new URL(route.request().url()).searchParams.get('idx');
     const images = offset === '8'
@@ -375,8 +379,40 @@ try {
       path: path.join(root, 'docs/preview.jpg')
     }));
   }
+  await second.route('https://bing.npanuhin.me/CN-zh.*.json', route => {
+    const match = new URL(route.request().url()).pathname.match(/CN-zh\.(\d{4})\.(\d{2})\.json$/);
+    let images = [];
+    if (match) {
+      const now = new Date();
+      const current = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+      const previousDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const previous = previousDate.getFullYear() + '-' + String(previousDate.getMonth() + 1).padStart(2, '0');
+      const month = match[1] + '-' + match[2];
+      if (month === current) {
+        images = [
+          {date: current + '-02', url: 'https://bing.npanuhin.me/CN/zh/w1.jpg'},
+          {date: current + '-01', url: 'https://bing.npanuhin.me/CN/zh/w2.jpg'}
+        ];
+      } else if (month === previous) {
+        images = [{date: previous + '-15', url: 'https://bing.npanuhin.me/CN/zh/w3.jpg'}];
+      }
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(images)
+    });
+  });
+  for (const name of ['w1', 'w2', 'w3']) {
+    await second.route('https://bing.npanuhin.me/CN/zh/' + name + '.jpg', route => route.fulfill({
+      status: 200,
+      contentType: 'image/jpeg',
+      path: path.join(root, 'docs/preview.jpg')
+    }));
+  }
   await second.click('#wallpaperBtn');
   await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true');
+  await new Promise(resolve => setTimeout(resolve, 300));
   assert.equal(await second.locator('#wallpaperPrev').isVisible(), true);
   assert.equal(await second.locator('#wallpaperNext').isVisible(), true);
   const firstWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
@@ -386,6 +422,7 @@ try {
   await second.reload();
   await ready(second);
   await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true');
+  await new Promise(resolve => setTimeout(resolve, 300));
   const secondWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
   assert.notEqual(secondWallpaper, firstWallpaper);
   assert.match(secondWallpaper, /w[123]\.jpg/);
@@ -393,19 +430,14 @@ try {
   await second.reload();
   await ready(second);
   await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true');
+  await new Promise(resolve => setTimeout(resolve, 2000));
   const thirdWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
   assert.ok(![firstWallpaper, secondWallpaper].includes(thirdWallpaper));
-
-  await second.click('#wallpaperNext');
-  const wrappedWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
-  assert.equal(wrappedWallpaper, firstWallpaper);
-  await second.click('#wallpaperPrev');
-  const previousWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
-  assert.equal(previousWallpaper, thirdWallpaper);
 
   await second.reload();
   await ready(second);
   await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true');
+  await new Promise(resolve => setTimeout(resolve, 300));
   const noRepeatWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
   assert.equal(noRepeatWallpaper, thirdWallpaper);
 
@@ -422,6 +454,10 @@ try {
   await second.mouse.move(20, 600);
   await second.waitForFunction(() => document.documentElement.dataset.immersive === 'true');
   await second.mouse.click(20, 600);
+  await second.waitForFunction(previous => {
+    const current = document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image');
+    return current !== previous;
+  }, 'url("' + beforeCorner + '")', {timeout: 5000});
   const afterCorner = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
   assert.notEqual(afterCorner, beforeCorner);
   await second.mouse.move(640, 240);
