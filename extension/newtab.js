@@ -75,6 +75,7 @@ const state = {
   groups: [],
   wallpaper: 'none',
   wallpaperUrl: '',
+  wallpaperSourceUrl: '',
   surfaceOpacity: 0.82
 };
 
@@ -677,8 +678,10 @@ function applyWallpaper() {
   document.documentElement.dataset.wallpaper = active ? 'true' : 'false';
   if (active) {
     wallpaperEl.style.setProperty('--wallpaper-image', 'url("' + state.wallpaperUrl.replace(/"/g, '%22') + '")');
+    document.documentElement.dataset.wallpaperSrc = state.wallpaperSourceUrl || state.wallpaperUrl;
   } else {
     wallpaperEl.style.removeProperty('--wallpaper-image');
+    delete document.documentElement.dataset.wallpaperSrc;
   }
   wallpaperBtn.dataset.active = state.wallpaper === 'random' ? 'true' : 'false';
   wallpaperBtn.setAttribute('aria-pressed', state.wallpaper === 'random' ? 'true' : 'false');
@@ -848,17 +851,14 @@ function normalizeWallpaperMonths(value) {
   return months;
 }
 
-async function loadArchiveMonth(month, months) {
-  if (!month) return [];
-  const cached = months[month];
-  if (cached && Array.isArray(cached.urls)) {
-    if (month !== currentMonthKey() || Date.now() - cached.at < MONTH_CACHE_MS) {
-      return cached.urls;
-    }
-  }
+function archiveMonthUrl(month) {
+  return ARCHIVE_BASE + '.' + month.replace('-', '.') + '.json';
+}
 
+async function refreshArchiveMonth(month, months) {
+  const cached = months[month];
   try {
-    const response = await fetch(ARCHIVE_BASE + '.' + month.replace('-', '.') + '.json', {
+    const response = await fetch(archiveMonthUrl(month), {
       cache: 'no-store',
       signal: AbortSignal.timeout(8000)
     });
@@ -880,6 +880,20 @@ async function loadArchiveMonth(month, months) {
   } catch {
     return cached?.urls ?? null;
   }
+}
+
+async function loadArchiveMonth(month, months) {
+  if (!month) return [];
+  const cached = months[month];
+  if (cached && Array.isArray(cached.urls)) {
+    if (month === currentMonthKey() && Date.now() - cached.at >= MONTH_CACHE_MS) {
+      refreshArchiveMonth(month, months)
+        .then(() => persistWallpaperMonths(months))
+        .catch(() => {});
+    }
+    return cached.urls;
+  }
+  return refreshArchiveMonth(month, months);
 }
 
 async function persistWallpaperMonths(months) {
@@ -915,40 +929,9 @@ async function findNewestUnseen(months, seen) {
 }
 
 function preloadWallpaper(deck, months) {
-  const nextUrl = deck.urls[deck.index + 1];
-  if (nextUrl) {
-    const image = new Image();
-    image.src = nextUrl;
-  }
-  if (deck.month && deck.urls.length - deck.index <= 5) {
-    const olderMonth = shiftMonth(deck.month, -1);
-    loadArchiveMonth(olderMonth, months)
-      .then(() => persistWallpaperMonths(months))
-      .catch(() => {});
-  }
-}
-
-async function prefetchWallpaper(delta) {
-  if (state.wallpaper !== 'random') return;
-  let deck = null;
-  let months = {};
-  try {
-    const stored = await storageGet({wallpaperState: null, wallpaperMonths: {}});
-    deck = normalizeWallpaperState(stored.wallpaperState);
-    months = normalizeWallpaperMonths(stored.wallpaperMonths);
-  } catch {
-    return;
-  }
-  if (!deck) return;
-  let url = deck.urls[deck.index + delta];
-  if (!url && deck.month) {
-    const neighbor = await loadArchiveMonth(shiftMonth(deck.month, delta > 0 ? -1 : 1), months);
-    if (neighbor?.length) url = delta > 0 ? neighbor[0] : neighbor[neighbor.length - 1];
-  }
-  if (url) {
-    const image = new Image();
-    image.src = url;
-  }
+  warmWallpaperCache(deck, months)
+    .then(() => persistWallpaperMonths(months))
+    .catch(() => {});
 }
 
 function oldestCachedMonth(months, beforeMonth) {
@@ -956,6 +939,126 @@ function oldestCachedMonth(months, beforeMonth) {
     .filter(key => key < beforeMonth && months[key]?.urls?.length)
     .sort();
   return keys[0] || '';
+}
+
+const IMAGE_CACHE_DB = 'bookmarks-newtab-images';
+const IMAGE_CACHE_STORE = 'wallpaper';
+const IMAGE_CACHE_TARGET = 3;
+const IMAGE_CACHE_LIMIT = 5;
+let imageCachePromise = null;
+const wallpaperObjectUrls = new Map();
+
+function openImageCache() {
+  if (!imageCachePromise) {
+    imageCachePromise = new Promise((resolve, reject) => {
+      const request = indexedDB.open(IMAGE_CACHE_DB, 1);
+      request.onupgradeneeded = () => {
+        if (!request.result.objectStoreNames.contains(IMAGE_CACHE_STORE)) {
+          request.result.createObjectStore(IMAGE_CACHE_STORE);
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+  return imageCachePromise;
+}
+
+async function runImageCache(mode, pick) {
+  const db = await openImageCache();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(IMAGE_CACHE_STORE, mode);
+    const request = pick(transaction.objectStore(IMAGE_CACHE_STORE));
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function readCachedImage(url) {
+  return runImageCache('readonly', store => store.get(url));
+}
+
+function writeCachedImage(url, blob) {
+  return runImageCache('readwrite', store => store.put(blob, url));
+}
+
+function deleteCachedImage(url) {
+  return runImageCache('readwrite', store => store.delete(url));
+}
+
+function listCachedImages() {
+  return runImageCache('readonly', store => store.getAllKeys());
+}
+
+async function displayWallpaperUrl(remoteUrl) {
+  const prepared = wallpaperObjectUrls.get(remoteUrl);
+  if (prepared) return prepared;
+  try {
+    const blob = await readCachedImage(remoteUrl);
+    if (!blob) return remoteUrl;
+    const objectUrl = URL.createObjectURL(blob);
+    wallpaperObjectUrls.set(remoteUrl, objectUrl);
+    return objectUrl;
+  } catch {
+    return remoteUrl;
+  }
+}
+
+async function downloadWallpaperImage(url) {
+  const response = await fetch(url, {signal: AbortSignal.timeout(90000)});
+  if (!response.ok) return false;
+  const blob = await response.blob();
+  if (!blob.size) return false;
+  await writeCachedImage(url, blob);
+  return true;
+}
+
+async function trimWallpaperCache(cached) {
+  if (cached.size <= IMAGE_CACHE_LIMIT) return;
+  for (const url of [...cached]) {
+    if (cached.size <= IMAGE_CACHE_TARGET) return;
+    if (wallpaperObjectUrls.has(url)) continue;
+    try {
+      await deleteCachedImage(url);
+      cached.delete(url);
+    } catch {
+      return;
+    }
+  }
+}
+
+async function warmWallpaperCache(deck, months) {
+  if (state.wallpaper !== 'random' || !deck?.urls?.length) return;
+  let keys = [];
+  try {
+    keys = await listCachedImages();
+  } catch {
+    return;
+  }
+  const cached = new Set(keys);
+  const queue = [];
+  for (let step = 1; step <= 4; step += 1) {
+    const url = deck.urls[deck.index + step];
+    if (url) queue.push(url);
+  }
+  if (deck.month && queue.length < 4) {
+    try {
+      const older = await loadArchiveMonth(shiftMonth(deck.month, -1), months);
+      if (older?.length) queue.push(...older.slice(0, 4));
+    } catch {
+      // The current image is already shown; the next page load retries.
+    }
+  }
+  for (const url of queue) {
+    if (cached.size >= IMAGE_CACHE_TARGET) break;
+    if (cached.has(url)) continue;
+    try {
+      if (await downloadWallpaperImage(url)) cached.add(url);
+    } catch {
+      // Keep walking; a slow month should not block the rest.
+    }
+  }
+  await trimWallpaperCache(cached);
 }
 
 async function showWallpaper(deck) {
@@ -973,9 +1076,16 @@ async function showWallpaper(deck) {
   } catch {
     // The current tab still shows the selected image.
   }
-  state.wallpaperUrl = url;
+  state.wallpaperSourceUrl = url;
+  state.wallpaperUrl = await displayWallpaperUrl(url);
   applyWallpaper();
   watchArchiveImage(deck);
+}
+
+async function applyStoredWallpaper(url) {
+  state.wallpaperSourceUrl = url;
+  state.wallpaperUrl = await displayWallpaperUrl(url);
+  applyWallpaper();
 }
 
 let archiveImageFailed = false;
@@ -989,7 +1099,7 @@ function watchArchiveImage(deck) {
     toast('背景图被浏览器拦截，已改用 Bing 官方图源；重新加载扩展可恢复');
     loadWallpaperUnlocked().catch(() => {});
   };
-  probe.src = deck.currentUrl;
+  probe.src = state.wallpaperUrl;
 }
 
 async function withWallpaperLock(task) {
@@ -1040,8 +1150,7 @@ async function loadWallpaperUnlocked() {
 
   if (search.hasData) {
     if (deck?.currentUrl) {
-      state.wallpaperUrl = deck.currentUrl;
-      applyWallpaper();
+      await applyStoredWallpaper(deck.currentUrl);
     }
     await persistWallpaperMonths(months);
     return;
@@ -1070,8 +1179,7 @@ async function loadWallpaperUnlocked() {
   }
 
   if (deck?.currentUrl) {
-    state.wallpaperUrl = deck.currentUrl;
-    applyWallpaper();
+    await applyStoredWallpaper(deck.currentUrl);
     return;
   }
 
@@ -1231,8 +1339,6 @@ themeBtn.addEventListener('click', () => {
 wallpaperBtn.addEventListener('click', toggleWallpaper);
 wallpaperPrev.addEventListener('click', () => stepWallpaper(-1));
 wallpaperNext.addEventListener('click', () => stepWallpaper(1));
-wallpaperPrev.addEventListener('mouseenter', () => prefetchWallpaper(-1));
-wallpaperNext.addEventListener('mouseenter', () => prefetchWallpaper(1));
 
 opacityBtn.addEventListener('click', event => {
   event.stopPropagation();

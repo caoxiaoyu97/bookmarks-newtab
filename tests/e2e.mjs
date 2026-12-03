@@ -415,30 +415,46 @@ try {
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.equal(await second.locator('#wallpaperPrev').isVisible(), true);
   assert.equal(await second.locator('#wallpaperNext').isVisible(), true);
-  const firstWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
+  const firstWallpaper = (await second.evaluate(() => document.documentElement.dataset.wallpaperSrc)).replace(/^url\("|"\)$/g, '');
   assert.match(firstWallpaper, /w[123]\.jpg/);
   assert.equal(await readStorage(second, 'wallpaperMode'), 'random');
+
+  await second.waitForFunction(() => new Promise(resolve => {
+    const request = indexedDB.open('bookmarks-newtab-images', 1);
+    request.onsuccess = () => {
+      try {
+        const all = request.result.transaction('wallpaper', 'readonly').objectStore('wallpaper').getAllKeys();
+        all.onsuccess = () => resolve(all.result.length >= 1);
+        all.onerror = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    };
+    request.onerror = () => resolve(false);
+  }), null, {timeout: 20000});
 
   await second.reload();
   await ready(second);
   await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true');
   await new Promise(resolve => setTimeout(resolve, 300));
-  const secondWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
+  const secondWallpaper = (await second.evaluate(() => document.documentElement.dataset.wallpaperSrc)).replace(/^url\("|"\)$/g, '');
   assert.notEqual(secondWallpaper, firstWallpaper);
   assert.match(secondWallpaper, /w[123]\.jpg/);
+  const secondCss = await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'));
+  assert.match(secondCss, /^url\("blob:/);
 
   await second.reload();
   await ready(second);
   await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true');
   await new Promise(resolve => setTimeout(resolve, 2000));
-  const thirdWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
+  const thirdWallpaper = (await second.evaluate(() => document.documentElement.dataset.wallpaperSrc)).replace(/^url\("|"\)$/g, '');
   assert.ok(![firstWallpaper, secondWallpaper].includes(thirdWallpaper));
 
   await second.reload();
   await ready(second);
   await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true');
   await new Promise(resolve => setTimeout(resolve, 300));
-  const noRepeatWallpaper = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
+  const noRepeatWallpaper = (await second.evaluate(() => document.documentElement.dataset.wallpaperSrc)).replace(/^url\("|"\)$/g, '');
   assert.equal(noRepeatWallpaper, thirdWallpaper);
 
   await second.mouse.move(400, 680);
@@ -450,15 +466,15 @@ try {
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.equal(await second.evaluate(() => getComputedStyle(document.getElementById('app')).opacity), '1');
 
-  const beforeCorner = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
+  const beforeCorner = (await second.evaluate(() => document.documentElement.dataset.wallpaperSrc)).replace(/^url\("|"\)$/g, '');
   await second.mouse.move(20, 600);
   await second.waitForFunction(() => document.documentElement.dataset.immersive === 'true');
   await second.mouse.click(20, 600);
   await second.waitForFunction(previous => {
-    const current = document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image');
+    const current = document.documentElement.dataset.wallpaperSrc;
     return current !== previous;
-  }, 'url("' + beforeCorner + '")', {timeout: 5000});
-  const afterCorner = (await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'))).replace(/^url\("|"\)$/g, '');
+  }, beforeCorner, {timeout: 5000});
+  const afterCorner = (await second.evaluate(() => document.documentElement.dataset.wallpaperSrc)).replace(/^url\("|"\)$/g, '');
   assert.notEqual(afterCorner, beforeCorner);
   await second.mouse.move(640, 240);
   await second.waitForFunction(() => document.documentElement.dataset.immersive !== 'true');
