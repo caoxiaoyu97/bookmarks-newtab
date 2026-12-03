@@ -451,7 +451,8 @@ try {
     };
     request.onerror = () => reject(request.error);
   }));
-  assert.ok(!cachedAfterUse.some(key => /w2\.jpg$/.test(key)));
+  assert.ok(cachedAfterUse.some(key => /w2\.jpg$/.test(key)));
+  assert.ok(cachedAfterUse.length <= 12);
 
   await second.reload();
   await ready(second);

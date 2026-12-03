@@ -943,8 +943,8 @@ function oldestCachedMonth(months, beforeMonth) {
 
 const IMAGE_CACHE_DB = 'bookmarks-newtab-images';
 const IMAGE_CACHE_STORE = 'wallpaper';
-const IMAGE_CACHE_TARGET = 3;
-const IMAGE_CACHE_LIMIT = 5;
+const IMAGE_CACHE_AHEAD = 2;
+const IMAGE_CACHE_LIMIT = 12;
 let imageCachePromise = null;
 const wallpaperObjectUrls = new Map();
 
@@ -974,20 +974,43 @@ async function runImageCache(mode, pick) {
   });
 }
 
-function readCachedImage(url) {
-  return runImageCache('readonly', store => store.get(url));
+async function readCachedImage(url) {
+  try {
+    const record = await runImageCache('readonly', store => store.get(url));
+    if (!record) return null;
+    if (record instanceof Blob) return record;
+    return record.blob instanceof Blob ? record.blob : null;
+  } catch {
+    return null;
+  }
 }
 
 function writeCachedImage(url, blob) {
-  return runImageCache('readwrite', store => store.put(blob, url));
+  return runImageCache('readwrite', store => store.put({blob, at: Date.now()}, url));
 }
 
 function deleteCachedImage(url) {
   return runImageCache('readwrite', store => store.delete(url));
 }
 
-function listCachedImages() {
-  return runImageCache('readonly', store => store.getAllKeys());
+async function listCachedEntries() {
+  try {
+    const db = await openImageCache();
+    return await new Promise(resolve => {
+      const transaction = db.transaction(IMAGE_CACHE_STORE, 'readonly');
+      const store = transaction.objectStore(IMAGE_CACHE_STORE);
+      const keysRequest = store.getAllKeys();
+      const valuesRequest = store.getAll();
+      transaction.oncomplete = () => resolve(keysRequest.result.map((key, index) => {
+        const record = valuesRequest.result[index];
+        if (record instanceof Blob) return {key, at: 0};
+        return {key, at: Number(record?.at) || 0};
+      }));
+      transaction.onerror = () => resolve([]);
+    });
+  } catch {
+    return [];
+  }
 }
 
 async function displayWallpaperUrl(remoteUrl) {
@@ -1006,10 +1029,11 @@ async function displayWallpaperUrl(remoteUrl) {
 
 async function pickCachedIndex(urls, startIndex) {
   try {
-    const keys = await listCachedImages();
-    if (!keys.length) return startIndex;
-    const cached = new Set(keys);
-    for (let index = startIndex; index < urls.length; index += 1) {
+    const entries = await listCachedEntries();
+    if (!entries.length) return startIndex;
+    const cached = new Set(entries.map(entry => entry.key));
+    const limit = Math.min(urls.length, startIndex + IMAGE_CACHE_AHEAD + 1);
+    for (let index = startIndex; index < limit; index += 1) {
       if (cached.has(urls[index])) return index;
     }
   } catch {
@@ -1027,14 +1051,19 @@ async function downloadWallpaperImage(url) {
   return true;
 }
 
-async function trimWallpaperCache(cached) {
-  if (cached.size <= IMAGE_CACHE_LIMIT) return;
-  for (const url of [...cached]) {
-    if (cached.size <= IMAGE_CACHE_TARGET) return;
-    if (wallpaperObjectUrls.has(url)) continue;
+async function trimWallpaperCache(keep) {
+  const entries = await listCachedEntries();
+  if (entries.length <= IMAGE_CACHE_LIMIT) return;
+  const kept = new Set(keep);
+  let excess = entries.length - IMAGE_CACHE_LIMIT;
+  const removable = entries
+    .filter(entry => !kept.has(entry.key))
+    .sort((first, second) => first.at - second.at);
+  for (const entry of removable) {
+    if (excess <= 0) return;
     try {
-      await deleteCachedImage(url);
-      cached.delete(url);
+      await deleteCachedImage(entry.key);
+      excess -= 1;
     } catch {
       return;
     }
@@ -1043,36 +1072,35 @@ async function trimWallpaperCache(cached) {
 
 async function warmWallpaperCache(deck, months) {
   if (state.wallpaper !== 'random' || !deck?.urls?.length) return;
-  let keys = [];
+  let cached = new Set();
   try {
-    keys = await listCachedImages();
+    cached = new Set((await listCachedEntries()).map(entry => entry.key));
   } catch {
     return;
   }
-  const cached = new Set(keys);
-  const queue = [];
-  for (let step = 1; step <= 4; step += 1) {
+  const ahead = [];
+  for (let step = 1; step <= IMAGE_CACHE_AHEAD + 1; step += 1) {
     const url = deck.urls[deck.index + step];
-    if (url) queue.push(url);
+    if (url) ahead.push(url);
   }
-  if (deck.month && queue.length < 4) {
+  if (deck.month && ahead.length < IMAGE_CACHE_AHEAD + 1) {
     try {
       const older = await loadArchiveMonth(shiftMonth(deck.month, -1), months);
-      if (older?.length) queue.push(...older.slice(0, 4));
+      if (older?.length) ahead.push(...older.slice(0, IMAGE_CACHE_AHEAD + 1));
     } catch {
       // The current image is already shown; the next page load retries.
     }
   }
-  for (const url of queue) {
-    if (cached.size >= IMAGE_CACHE_TARGET) break;
+  const wanted = ahead.slice(0, IMAGE_CACHE_AHEAD);
+  for (const url of wanted) {
     if (cached.has(url)) continue;
     try {
       if (await downloadWallpaperImage(url)) cached.add(url);
     } catch {
-      // Keep walking; a slow month should not block the rest.
+      // Keep walking; a slow image should not block the rest.
     }
   }
-  await trimWallpaperCache(cached);
+  await trimWallpaperCache([deck.currentUrl || '', ...wanted]);
 }
 
 async function showWallpaper(deck) {
@@ -1094,7 +1122,6 @@ async function showWallpaper(deck) {
   state.wallpaperUrl = await displayWallpaperUrl(url);
   applyWallpaper();
   watchArchiveImage(deck);
-  deleteCachedImage(url).catch(() => {});
 }
 
 async function applyStoredWallpaper(url) {
