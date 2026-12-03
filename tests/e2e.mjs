@@ -442,6 +442,16 @@ try {
   assert.match(secondWallpaper, /w[123]\.jpg/);
   const secondCss = await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'));
   assert.match(secondCss, /^url\("blob:/);
+  const cachedAfterUse = await second.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open('bookmarks-newtab-images', 1);
+    request.onsuccess = () => {
+      const all = request.result.transaction('wallpaper', 'readonly').objectStore('wallpaper').getAllKeys();
+      all.onsuccess = () => resolve(all.result);
+      all.onerror = () => reject(all.error);
+    };
+    request.onerror = () => reject(request.error);
+  }));
+  assert.ok(!cachedAfterUse.some(key => /w2\.jpg$/.test(key)));
 
   await second.reload();
   await ready(second);

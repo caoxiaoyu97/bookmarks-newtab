@@ -1004,6 +1004,20 @@ async function displayWallpaperUrl(remoteUrl) {
   }
 }
 
+async function pickCachedIndex(urls, startIndex) {
+  try {
+    const keys = await listCachedImages();
+    if (!keys.length) return startIndex;
+    const cached = new Set(keys);
+    for (let index = startIndex; index < urls.length; index += 1) {
+      if (cached.has(urls[index])) return index;
+    }
+  } catch {
+    return startIndex;
+  }
+  return startIndex;
+}
+
 async function downloadWallpaperImage(url) {
   const response = await fetch(url, {signal: AbortSignal.timeout(90000)});
   if (!response.ok) return false;
@@ -1080,6 +1094,7 @@ async function showWallpaper(deck) {
   state.wallpaperUrl = await displayWallpaperUrl(url);
   applyWallpaper();
   watchArchiveImage(deck);
+  deleteCachedImage(url).catch(() => {});
 }
 
 async function applyStoredWallpaper(url) {
@@ -1135,12 +1150,13 @@ async function loadWallpaperUnlocked() {
   const search = archiveImageFailed ? {found: null, hasData: false} : await findNewestUnseen(months, seen);
   if (search.found) {
     const found = search.found;
+    const index = await pickCachedIndex(found.urls, found.index);
     deck = {
       at: Date.now(),
       month: found.month,
       urls: found.urls,
-      index: found.index,
-      currentUrl: found.urls[found.index]
+      index,
+      currentUrl: found.urls[index]
     };
     await showWallpaper(deck);
     await persistWallpaperMonths(months);
