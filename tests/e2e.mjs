@@ -420,7 +420,7 @@ try {
   assert.equal(await readStorage(second, 'wallpaperMode'), 'random');
 
   await second.waitForFunction(() => new Promise(resolve => {
-    const request = indexedDB.open('bookmarks-newtab-images', 1);
+    const request = indexedDB.open('bookmarks-newtab-images');
     request.onsuccess = () => {
       try {
         const all = request.result.transaction('wallpaper', 'readonly').objectStore('wallpaper').getAllKeys();
@@ -443,7 +443,7 @@ try {
   const secondCss = await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'));
   assert.match(secondCss, /^url\("blob:/);
   const cachedAfterUse = await second.evaluate(() => new Promise((resolve, reject) => {
-    const request = indexedDB.open('bookmarks-newtab-images', 1);
+    const request = indexedDB.open('bookmarks-newtab-images');
     request.onsuccess = () => {
       const all = request.result.transaction('wallpaper', 'readonly').objectStore('wallpaper').getAllKeys();
       all.onsuccess = () => resolve(all.result);
@@ -534,6 +534,18 @@ try {
   const whSecond = await second.evaluate(() => document.documentElement.dataset.wallpaperSrc);
   assert.notEqual(whSecond, whFirst);
   step('切换 Wallhaven 图源并翻页');
+
+  await second.click('#favoriteBtn');
+  await second.waitForFunction(() => document.getElementById('favoriteBtn').dataset.active === 'true');
+  await second.click('#opacityBtn');
+  await second.click('.source-btn[data-source="favorites"]');
+  await second.waitForFunction(previous => document.documentElement.dataset.wallpaperSrc === previous, whSecond, {timeout: 15000});
+  await second.reload();
+  await ready(second);
+  await second.waitForFunction(previous => document.documentElement.dataset.wallpaperSrc === previous, whSecond, {timeout: 15000});
+  const favoriteCss = await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'));
+  assert.match(favoriteCss, /^url\("blob:/);
+  step('收藏当前背景并在收藏图源里持久化');
 
   const createdGroup = await second.evaluate(async base => {
     const call = (fn, ...args) => new Promise((resolve, reject) => {

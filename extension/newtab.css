@@ -350,6 +350,39 @@ body[data-ready='true'] .app {
   padding: 0;
 }
 
+.favorite-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--text-soft);
+  cursor: pointer;
+  padding: 0;
+}
+
+.favorite-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
+.favorite-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.favorite-btn[data-active='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.favorite-btn[data-active='true'] svg path {
+  fill: currentColor;
+}
+
 .wallpaper-btn svg {
   width: 17px;
   height: 17px;

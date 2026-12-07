@@ -30,6 +30,7 @@ const groupsSection = document.getElementById('groups');
 const groupRow = document.getElementById('groupRow');
 const wallpaperEl = document.getElementById('wallpaper');
 const wallpaperBtn = document.getElementById('wallpaperBtn');
+const favoriteBtn = document.getElementById('favoriteBtn');
 const wallpaperPrev = document.getElementById('wallpaperPrev');
 const wallpaperNext = document.getElementById('wallpaperNext');
 const opacityBtn = document.getElementById('opacityBtn');
@@ -51,7 +52,7 @@ const ARCHIVE_BASE = 'https://bing.npanuhin.me/CN-zh';
 const ARCHIVE_MAX_MONTHS = 120;
 const WALLHAVEN_SEARCH =
   'https://wallhaven.cc/api/v1/search?sorting=random&purity=100&categories=111&ratios=16x9&atleast=2560x1440';
-const WALLPAPER_SOURCES = ['bing', 'wallhaven'];
+const WALLPAPER_SOURCES = ['bing', 'wallhaven', 'favorites'];
 const MONTH_CACHE_MS = 6 * 60 * 60 * 1000;
 const GROUP_COLORS = {
   grey: '#9aa4b2',
@@ -728,6 +729,7 @@ async function setWallpaperSource(source) {
     return;
   }
   if (state.wallpaper === 'random') {
+    state.deck = null;
     state.wallpaperUrl = '';
     applyWallpaper();
     loadWallpaper();
@@ -839,7 +841,7 @@ function normalizeWallpaperState(value) {
     : 0;
   return {
     at: Number(value.at) || 0,
-    source: value.source === 'wallhaven' ? 'wallhaven' : 'bing',
+    source: WALLPAPER_SOURCES.includes(value.source) ? value.source : 'bing',
     month: typeof value.month === 'string' ? value.month : '',
     seed: typeof value.seed === 'string' ? value.seed : '',
     page: Number.isInteger(value.page) ? value.page : 0,
@@ -975,6 +977,7 @@ function oldestCachedMonth(months, beforeMonth) {
 
 const IMAGE_CACHE_DB = 'bookmarks-newtab-images';
 const IMAGE_CACHE_STORE = 'wallpaper';
+const FAVORITE_STORE = 'favorites';
 const IMAGE_CACHE_AHEAD = 2;
 const IMAGE_CACHE_LIMIT = 12;
 let imageCachePromise = null;
@@ -983,10 +986,13 @@ const wallpaperObjectUrls = new Map();
 function openImageCache() {
   if (!imageCachePromise) {
     imageCachePromise = new Promise((resolve, reject) => {
-      const request = indexedDB.open(IMAGE_CACHE_DB, 1);
+      const request = indexedDB.open(IMAGE_CACHE_DB, 2);
       request.onupgradeneeded = () => {
         if (!request.result.objectStoreNames.contains(IMAGE_CACHE_STORE)) {
           request.result.createObjectStore(IMAGE_CACHE_STORE);
+        }
+        if (!request.result.objectStoreNames.contains(FAVORITE_STORE)) {
+          request.result.createObjectStore(FAVORITE_STORE);
         }
       };
       request.onsuccess = () => resolve(request.result);
@@ -996,14 +1002,48 @@ function openImageCache() {
   return imageCachePromise;
 }
 
-async function runImageCache(mode, pick) {
+async function runStore(storeName, mode, pick) {
   const db = await openImageCache();
   return new Promise((resolve, reject) => {
-    const transaction = db.transaction(IMAGE_CACHE_STORE, mode);
-    const request = pick(transaction.objectStore(IMAGE_CACHE_STORE));
+    const transaction = db.transaction(storeName, mode);
+    const request = pick(transaction.objectStore(storeName));
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
+}
+
+function runImageCache(mode, pick) {
+  return runStore(IMAGE_CACHE_STORE, mode, pick);
+}
+
+function readFavorite(url) {
+  return runStore(FAVORITE_STORE, 'readonly', store => store.get(url));
+}
+
+function writeFavorite(url, record) {
+  return runStore(FAVORITE_STORE, 'readwrite', store => store.put(record, url));
+}
+
+function deleteFavorite(url) {
+  return runStore(FAVORITE_STORE, 'readwrite', store => store.delete(url));
+}
+
+async function listFavoriteEntries() {
+  try {
+    const db = await openImageCache();
+    return await new Promise(resolve => {
+      const transaction = db.transaction(FAVORITE_STORE, 'readonly');
+      const store = transaction.objectStore(FAVORITE_STORE);
+      const keysRequest = store.getAllKeys();
+      const valuesRequest = store.getAll();
+      transaction.oncomplete = () => resolve(keysRequest.result
+        .map((key, index) => ({key, at: Number(valuesRequest.result[index]?.at) || 0}))
+        .sort((first, second) => second.at - first.at));
+      transaction.onerror = () => resolve([]);
+    });
+  } catch {
+    return [];
+  }
 }
 
 async function readCachedImage(url) {
@@ -1050,13 +1090,19 @@ async function displayWallpaperUrl(remoteUrl) {
   if (prepared) return prepared;
   try {
     const blob = await readCachedImage(remoteUrl);
-    if (!blob) return remoteUrl;
-    const objectUrl = URL.createObjectURL(blob);
-    wallpaperObjectUrls.set(remoteUrl, objectUrl);
-    return objectUrl;
+    if (blob) return rememberObjectUrl(remoteUrl, blob);
+    const favorite = await readFavorite(remoteUrl);
+    if (favorite?.blob) return rememberObjectUrl(remoteUrl, favorite.blob);
+    return remoteUrl;
   } catch {
     return remoteUrl;
   }
+}
+
+function rememberObjectUrl(url, blob) {
+  const objectUrl = URL.createObjectURL(blob);
+  wallpaperObjectUrls.set(url, objectUrl);
+  return objectUrl;
 }
 
 async function pickCachedIndex(urls, startIndex) {
@@ -1154,12 +1200,59 @@ async function showWallpaper(deck) {
   state.wallpaperUrl = await displayWallpaperUrl(url);
   applyWallpaper();
   watchWallpaperImage();
+  refreshFavoriteState();
 }
 
 async function applyStoredWallpaper(url) {
   state.wallpaperSourceUrl = url;
   state.wallpaperUrl = await displayWallpaperUrl(url);
   applyWallpaper();
+  refreshFavoriteState();
+}
+
+async function refreshFavoriteState() {
+  const url = state.wallpaperSourceUrl;
+  let active = false;
+  if (url) {
+    try {
+      active = Boolean(await readFavorite(url));
+    } catch {
+      active = false;
+    }
+  }
+  favoriteBtn.dataset.active = active ? 'true' : 'false';
+  favoriteBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+}
+
+async function toggleFavorite() {
+  const url = state.wallpaperSourceUrl;
+  if (!url) {
+    toast('先打开背景图再收藏');
+    return;
+  }
+  try {
+    const existing = await readFavorite(url);
+    if (existing) {
+      await deleteFavorite(url);
+      toast('已取消收藏');
+    } else {
+      let blob = await readCachedImage(url);
+      if (!blob) {
+        const response = await fetch(url, {signal: AbortSignal.timeout(90000)});
+        if (response.ok) blob = await response.blob();
+      }
+      if (!blob?.size) {
+        toast('收藏失败，图片还没下载完');
+        return;
+      }
+      await writeFavorite(url, {blob, at: Date.now()});
+      toast('已收藏，可在设置里切到「收藏」图源');
+    }
+    await refreshFavoriteState();
+    if (state.source === 'favorites') loadWallpaper();
+  } catch {
+    toast('收藏失败');
+  }
 }
 
 let archiveImageFailed = false;
@@ -1241,6 +1334,7 @@ async function loadWallhaven(deck, seen) {
     };
     await showWallpaper(nextDeck);
     preloadWallpaper(nextDeck, {});
+    state.deck = nextDeck;
     return;
   }
   if (deck?.currentUrl) {
@@ -1248,6 +1342,32 @@ async function loadWallhaven(deck, seen) {
     return;
   }
   toast('Wallhaven 图片获取失败，请检查网络后重试');
+}
+
+async function loadFavorites(deck) {
+  const entries = await listFavoriteEntries();
+  if (!entries.length) {
+    toast('还没有收藏的背景图，点右上角爱心收藏当前这张');
+    return;
+  }
+  const urls = entries.map(entry => entry.key);
+  let index = 0;
+  if (deck?.source === 'favorites' && deck.currentUrl) {
+    const previous = urls.indexOf(deck.currentUrl);
+    if (previous >= 0) index = (previous + 1) % urls.length;
+  }
+  const nextDeck = {
+    at: Date.now(),
+    source: 'favorites',
+    month: '',
+    seed: '',
+    page: 0,
+    urls,
+    index,
+    currentUrl: urls[index]
+  };
+  state.deck = nextDeck;
+  await showWallpaper(nextDeck);
 }
 
 async function loadWallpaperUnlocked() {
@@ -1261,11 +1381,16 @@ async function loadWallpaperUnlocked() {
       seenWallpapers: [],
       wallpaperMonths: {}
     });
-    deck = normalizeWallpaperState(stored.wallpaperState);
+    deck = state.deck ? {...state.deck} : normalizeWallpaperState(stored.wallpaperState);
     seen = new Set(Array.isArray(stored.seenWallpapers) ? stored.seenWallpapers : []);
     months = normalizeWallpaperMonths(stored.wallpaperMonths);
   } catch {
     deck = null;
+  }
+
+  if (state.source === 'favorites') {
+    await loadFavorites(deck);
+    return;
   }
 
   if (state.source === 'wallhaven') {
@@ -1287,12 +1412,14 @@ async function loadWallpaperUnlocked() {
     await showWallpaper(deck);
     await persistWallpaperMonths(months);
     preloadWallpaper(deck, months);
+    state.deck = deck;
     return;
   }
 
   if (search.hasData) {
     if (deck?.currentUrl) {
       await applyStoredWallpaper(deck.currentUrl);
+      state.deck = deck;
     }
     await persistWallpaperMonths(months);
     return;
@@ -1316,6 +1443,7 @@ async function loadWallpaperUnlocked() {
       };
       await showWallpaper(deck);
       preloadWallpaper(deck, months);
+      state.deck = deck;
       return;
     }
   }
@@ -1349,6 +1477,19 @@ async function stepWallpaper(delta) {
     return;
   }
 
+  if (deck.source === 'favorites') {
+    if (delta < 0 && deck.index === 0) {
+      deck.index = deck.urls.length - 1;
+    } else if (delta > 0 && deck.index + 1 >= deck.urls.length) {
+      deck.index = 0;
+    } else {
+      deck.index += delta;
+    }
+    state.deck = deck;
+    await showWallpaper(deck);
+    return;
+  }
+
   if (deck.source === 'wallhaven') {
     if (delta > 0 && deck.index + 1 >= deck.urls.length) {
       const next = await findWallhavenDeck(deck, seen);
@@ -1356,6 +1497,7 @@ async function stepWallpaper(delta) {
     } else if (delta > 0 || deck.index > 0) {
       deck.index += delta;
     }
+    state.deck = deck;
     await showWallpaper(deck);
     preloadWallpaper(deck, {});
     return;
@@ -1389,6 +1531,7 @@ async function stepWallpaper(delta) {
     deck.index += delta;
   }
 
+  state.deck = deck;
   await showWallpaper(deck);
   await persistWallpaperMonths(months);
   preloadWallpaper(deck, months);
@@ -1473,9 +1616,10 @@ async function bootstrap() {
     state.lockedId = typeof stored.lockedFolderId === 'string' ? stored.lockedFolderId : null;
     state.groups = normalizeGroups(stored.savedGroups);
     state.wallpaper = stored.wallpaperMode === 'random' ? 'random' : 'none';
-    state.source = stored.wallpaperSource === 'wallhaven' ? 'wallhaven' : 'bing';
+    state.source = WALLPAPER_SOURCES.includes(stored.wallpaperSource) ? stored.wallpaperSource : 'bing';
     applySurfaceOpacity(typeof stored.surfaceOpacity === 'number' ? stored.surfaceOpacity : 0.82);
     applySourceButtons();
+    refreshFavoriteState();
     await setTheme(stored.theme, {persist: false});
     applyWallpaper();
     state.currentId = await startFolder();
@@ -1495,6 +1639,7 @@ themeBtn.addEventListener('click', () => {
   setTheme(next).catch(() => toast('主题设置保存失败'));
 });
 wallpaperBtn.addEventListener('click', toggleWallpaper);
+favoriteBtn.addEventListener('click', () => toggleFavorite());
 wallpaperPrev.addEventListener('click', () => stepWallpaper(-1));
 wallpaperNext.addEventListener('click', () => stepWallpaper(1));
 
@@ -1557,7 +1702,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
     applySurfaceOpacity(changes.surfaceOpacity.newValue);
   }
   if (changes.wallpaperSource) {
-    state.source = changes.wallpaperSource.newValue === 'wallhaven' ? 'wallhaven' : 'bing';
+    state.source = WALLPAPER_SOURCES.includes(changes.wallpaperSource.newValue)
+      ? changes.wallpaperSource.newValue
+      : 'bing';
     applySourceButtons();
   }
 });
