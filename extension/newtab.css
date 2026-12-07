@@ -675,6 +675,32 @@ body[data-ready='true'] .app {
   font-size: 11px;
 }
 
+button.favorite-chip {
+  border: 1px solid transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button.favorite-chip:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.favorite-card-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.favorite-card-suggest .favorite-chip {
+  background: transparent;
+  border: 1px dashed var(--line-strong);
+}
+
+.favorite-card-suggest[hidden] {
+  display: none;
+}
+
 .favorite-card input {
   width: 100%;
   padding: 5px 8px;

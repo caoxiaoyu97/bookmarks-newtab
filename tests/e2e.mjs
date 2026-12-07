@@ -549,21 +549,39 @@ try {
 
   await second.click('#opacityBtn');
   await second.click('#manageFavoritesBtn');
-  await second.waitForFunction(() => document.getElementById('favoritesModal').hidden === false);
-  await second.waitForFunction(() => document.querySelectorAll('.favorite-card').length === 1);
-  await second.fill('.favorite-card input[data-role="tags"]', '风景, 测试');
-  await second.evaluate(() => document.querySelector('.favorite-card input[data-role="tags"]').dispatchEvent(new Event('change', {bubbles: true})));
-  await second.waitForFunction(() => document.querySelectorAll('.favorite-chip').length === 2);
+  await second.waitForFunction(() => document.getElementById('favoritesModal').hidden === false, null, {timeout: 8000});
+  await second.waitForFunction(() => document.querySelectorAll('.favorite-card').length === 1, null, {timeout: 8000});
+  await second.evaluate(() => {
+    const input = document.querySelector('.favorite-card input[data-role="tags"]');
+    input.value = '风景, 测试';
+    input.dispatchEvent(new Event('change', {bubbles: true}));
+  });
+  await second.waitForFunction(() => document.querySelectorAll('.favorite-card-tags .favorite-chip').length === 2, null, {timeout: 8000});
   const tagLabels = await second.evaluate(() => [...document.querySelectorAll('.favorite-tag')].map(node => node.textContent));
   assert.ok(tagLabels.includes('风景') && tagLabels.includes('测试'));
-  await second.click('.favorite-tag[data-tag="风景"]');
-  await second.waitForFunction(() => document.querySelectorAll('.favorite-card').length === 1);
+  await second.click('.favorite-tag[data-tag="__untagged__"]');
+  await second.waitForFunction(() => document.querySelectorAll('.favorite-card').length === 0, null, {timeout: 8000});
+  await second.click('.favorite-tag[data-tag=""]');
+  await second.waitForFunction(() => document.querySelectorAll('.favorite-card').length === 1, null, {timeout: 8000});
   await second.click('#favoritesClose');
-  await second.waitForFunction(() => document.getElementById('favoritesModal').hidden === true);
+  await second.waitForFunction(() => document.getElementById('favoritesModal').hidden === true, null, {timeout: 8000});
+  await second.click('#opacityBtn');
+  await second.click('.source-btn[data-source="wallhaven"]');
+  await second.waitForFunction(() => (document.documentElement.dataset.wallpaperSrc || '').startsWith('https://w.wallhaven.cc/'), null, {timeout: 15000});
+  await second.click('#favoriteBtn');
+  await second.waitForFunction(() => document.getElementById('favoriteBtn').dataset.active === 'true', null, {timeout: 8000});
+  await second.click('#opacityBtn');
+  await second.click('#manageFavoritesBtn');
+  await second.waitForFunction(() => document.querySelectorAll('.favorite-card').length === 2, null, {timeout: 8000});
+  await second.click('.favorite-card[data-tags=""] .favorite-card-suggest .favorite-chip[data-tag="风景"]');
+  await second.waitForFunction(() => document.querySelectorAll('.favorite-card[data-tags="风景"]').length === 1, null, {timeout: 8000});
+  await second.click('.favorite-card[data-tags="风景,测试"] .favorite-card-tags .favorite-chip[data-tag="测试"]');
+  await second.waitForFunction(() => document.querySelectorAll('.favorite-card[data-tags="风景,测试"]').length === 0, null, {timeout: 8000});
+  await second.click('#favoritesClose');
   await second.reload();
   await ready(second);
   await second.click('#opacityBtn');
-  await second.waitForFunction(() => [...document.querySelectorAll('#favoriteTagSelect option')].map(option => option.value).includes('风景'));
+  await second.waitForFunction(() => [...document.querySelectorAll('#favoriteTagSelect option')].map(option => option.value).includes('风景'), null, {timeout: 8000});
   step('收藏管理：打标签与按标签筛选');
 
   const createdGroup = await second.evaluate(async base => {

@@ -62,6 +62,7 @@ const ARCHIVE_MAX_MONTHS = 120;
 const WALLHAVEN_SEARCH =
   'https://wallhaven.cc/api/v1/search?sorting=random&purity=100&categories=111&ratios=16x9&atleast=2560x1440';
 const WALLPAPER_SOURCES = ['bing', 'wallhaven', 'favorites'];
+const UNTAGGED_TAG = '__untagged__';
 const MONTH_CACHE_MS = 6 * 60 * 60 * 1000;
 const GROUP_COLORS = {
   grey: '#9aa4b2',
@@ -754,46 +755,52 @@ async function refreshTagOptions() {
   const cards = await loadFavoriteCards();
   const tags = [...new Set(cards.flatMap(card => card.tags))].sort((first, second) => first.localeCompare(second, 'zh'));
   favoriteTagSelect.replaceChildren();
-  for (const tag of ['', ...tags]) {
+  for (const tag of ['', UNTAGGED_TAG, ...tags]) {
     const option = document.createElement('option');
     option.value = tag;
-    option.textContent = tag || '全部';
+    option.textContent = tag === '' ? '全部' : tag === UNTAGGED_TAG ? '无标签' : tag;
     favoriteTagSelect.append(option);
   }
-  if (!tags.includes(state.favoriteTag)) state.favoriteTag = '';
+  if (!['', UNTAGGED_TAG, ...tags].includes(state.favoriteTag)) state.favoriteTag = '';
   favoriteTagSelect.value = state.favoriteTag;
-  favoriteTagField.hidden = state.source !== 'favorites' || tags.length === 0;
+  favoriteTagField.hidden = state.source !== 'favorites' || cards.length === 0;
 }
 
 async function renderFavorites() {
   const cards = await loadFavoriteCards();
   const tags = [...new Set(cards.flatMap(card => card.tags))].sort((first, second) => first.localeCompare(second, 'zh'));
-  if (state.favoriteFilter && !tags.includes(state.favoriteFilter)) state.favoriteFilter = '';
+  if (state.favoriteFilter && state.favoriteFilter !== UNTAGGED_TAG && !tags.includes(state.favoriteFilter)) {
+    state.favoriteFilter = '';
+  }
 
   favoriteTagRow.replaceChildren();
-  for (const tag of ['', ...tags]) {
+  for (const tag of ['', UNTAGGED_TAG, ...tags]) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'favorite-tag';
-    button.textContent = tag || '全部';
+    button.textContent = tag === '' ? '全部' : tag === UNTAGGED_TAG ? '无标签' : tag;
     button.dataset.tag = tag;
     button.dataset.active = tag === state.favoriteFilter ? 'true' : 'false';
     favoriteTagRow.append(button);
   }
-  favoriteTagRow.hidden = tags.length === 0;
+  favoriteTagRow.hidden = cards.length === 0;
 
   for (const url of favoritePreviewUrls) URL.revokeObjectURL(url);
   favoritePreviewUrls = [];
 
-  const visible = state.favoriteFilter
-    ? cards.filter(card => card.tags.includes(state.favoriteFilter))
-    : cards;
+  let visible = cards;
+  if (state.favoriteFilter === UNTAGGED_TAG) {
+    visible = cards.filter(card => card.tags.length === 0);
+  } else if (state.favoriteFilter) {
+    visible = cards.filter(card => card.tags.includes(state.favoriteFilter));
+  }
 
   favoritesGrid.replaceChildren();
   for (const card of visible) {
     const wrapper = document.createElement('div');
     wrapper.className = 'favorite-card';
     wrapper.dataset.url = card.url;
+    wrapper.dataset.tags = card.tags.join(',');
 
     const image = document.createElement('img');
     const preview = URL.createObjectURL(card.blob);
@@ -805,11 +812,26 @@ async function renderFavorites() {
     const chips = document.createElement('div');
     chips.className = 'favorite-card-tags';
     for (const tag of card.tags) {
-      const chip = document.createElement('span');
+      const chip = document.createElement('button');
+      chip.type = 'button';
       chip.className = 'favorite-chip';
+      chip.dataset.tag = tag;
       chip.textContent = tag;
       chips.append(chip);
     }
+
+    const suggest = document.createElement('div');
+    suggest.className = 'favorite-card-suggest';
+    for (const tag of tags) {
+      if (card.tags.includes(tag)) continue;
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'favorite-chip';
+      chip.dataset.tag = tag;
+      chip.textContent = '+' + tag;
+      suggest.append(chip);
+    }
+    suggest.hidden = suggest.children.length === 0;
 
     const input = document.createElement('input');
     input.type = 'text';
@@ -829,7 +851,7 @@ async function renderFavorites() {
     deleteButton.textContent = '删除';
     actions.append(useButton, deleteButton);
 
-    wrapper.append(image, chips, input, actions);
+    wrapper.append(image, chips, suggest, input, actions);
     favoritesGrid.append(wrapper);
   }
 
@@ -1490,7 +1512,14 @@ async function loadWallhaven(deck, seen) {
 
 async function loadFavorites(deck) {
   let entries = await listFavoriteEntries();
-  if (state.favoriteTag) {
+  if (state.favoriteTag === UNTAGGED_TAG) {
+    const filtered = [];
+    for (const entry of entries) {
+      const record = await readFavorite(entry.key);
+      if (!favoriteTags(record).length) filtered.push(entry);
+    }
+    entries = filtered;
+  } else if (state.favoriteTag) {
     const filtered = [];
     for (const entry of entries) {
       const record = await readFavorite(entry.key);
@@ -1499,7 +1528,12 @@ async function loadFavorites(deck) {
     entries = filtered;
   }
   if (!entries.length) {
-    toast(state.favoriteTag ? '这个标签下还没有收藏的图' : '还没有收藏的背景图，点右上角爱心收藏当前这张');
+    const reason = state.favoriteTag === UNTAGGED_TAG
+      ? '没有未打标签的收藏'
+      : state.favoriteTag
+        ? '这个标签下还没有收藏的图'
+        : '还没有收藏的背景图，点右上角爱心收藏当前这张';
+    toast(reason);
     return;
   }
   const urls = entries.map(entry => entry.key);
@@ -1817,6 +1851,20 @@ favoritesGrid.addEventListener('change', event => {
     .catch(() => toast('标签保存失败'));
 });
 favoritesGrid.addEventListener('click', event => {
+  const chip = event.target.closest('button.favorite-chip');
+  if (chip) {
+    const card = chip.closest('.favorite-card');
+    const url = card?.dataset.url;
+    if (url) {
+      const selected = [...card.querySelectorAll('.favorite-card-tags .favorite-chip')].map(node => node.dataset.tag);
+      const tag = chip.dataset.tag;
+      const next = selected.includes(tag) ? selected.filter(item => item !== tag) : [...selected, tag];
+      writeFavoriteTags(url, next)
+        .then(() => Promise.all([renderFavorites(), refreshTagOptions()]))
+        .catch(() => toast('标签保存失败'));
+    }
+    return;
+  }
   const button = event.target.closest('button[data-action]');
   if (!button) return;
   const url = event.target.closest('.favorite-card')?.dataset.url;
