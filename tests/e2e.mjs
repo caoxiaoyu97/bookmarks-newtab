@@ -522,6 +522,22 @@ try {
       path: path.join(root, 'docs/preview.jpg')
     }));
   }
+
+  await second.route('https://qianqian.163.com/recommend/default/hot*', route => {
+    const page = Number(new URL(route.request().url()).searchParams.get('page') || 1);
+    const names = page === 1 ? ['q1', 'q2'] : ['q3', 'q4'];
+    const html = '<html><body>' + names
+      .map(name => '<img src="https://duoduowallpaper.fp.ps.netease.com/file/' + name + '">')
+      .join('') + '</body></html>';
+    return route.fulfill({status: 200, contentType: 'text/html', body: html});
+  });
+  for (const name of ['q1', 'q2', 'q3', 'q4']) {
+    await second.route('https://duoduowallpaper.fp.ps.netease.com/file/' + name, route => route.fulfill({
+      status: 200,
+      contentType: 'image/jpeg',
+      path: path.join(root, 'docs/preview.jpg')
+    }));
+  }
   await second.click('#wallpaperBtn');
   await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true');
   await second.click('#opacityBtn');
@@ -583,6 +599,13 @@ try {
   await second.click('#opacityBtn');
   await second.waitForFunction(() => [...document.querySelectorAll('#favoriteTagSelect option')].map(option => option.value).includes('风景'), null, {timeout: 8000});
   step('收藏管理：打标签与按标签筛选');
+
+  await second.click('.source-btn[data-source="qianqian"]');
+  await second.waitForFunction(() => (document.documentElement.dataset.wallpaperSrc || '').startsWith('https://duoduowallpaper.fp.ps.netease.com/'), null, {timeout: 15000});
+  const qqFirst = await second.evaluate(() => document.documentElement.dataset.wallpaperSrc);
+  await second.click('#wallpaperNext');
+  await second.waitForFunction(previous => document.documentElement.dataset.wallpaperSrc !== previous, qqFirst, {timeout: 8000});
+  step('切换千千壁纸图源并翻页');
 
   const createdGroup = await second.evaluate(async base => {
     const call = (fn, ...args) => new Promise((resolve, reject) => {

@@ -61,7 +61,9 @@ const ARCHIVE_BASE = 'https://bing.npanuhin.me/CN-zh';
 const ARCHIVE_MAX_MONTHS = 120;
 const WALLHAVEN_SEARCH =
   'https://wallhaven.cc/api/v1/search?sorting=random&purity=100&categories=111&ratios=16x9&atleast=2560x1440';
-const WALLPAPER_SOURCES = ['bing', 'wallhaven', 'favorites'];
+const QIANQIAN_LIST = 'https://qianqian.163.com/recommend/default/hot';
+const QIANQIAN_IMAGE_PATTERN = /https:\/\/duoduowallpaper\.fp\.ps\.netease\.com\/file\/[A-Za-z0-9]+/g;
+const WALLPAPER_SOURCES = ['bing', 'wallhaven', 'qianqian', 'favorites'];
 const UNTAGGED_TAG = '__untagged__';
 const MONTH_CACHE_MS = 6 * 60 * 60 * 1000;
 const GROUP_COLORS = {
@@ -946,6 +948,14 @@ async function hasWallhavenPermission() {
   }
 }
 
+async function hasQianqianPermission() {
+  try {
+    return await chrome.permissions.contains({origins: ['https://qianqian.163.com/*']});
+  } catch {
+    return false;
+  }
+}
+
 async function fetchBingWallpapers() {
   const results = await Promise.allSettled([0, 8].map(async offset => {
     const response = await fetch(BING_WALLPAPER_BASE + '&idx=' + offset, {
@@ -1523,6 +1533,64 @@ async function loadWallhaven(deck, seen) {
   toast(allowed ? 'Wallhaven 图片获取失败，请检查网络' : '请在扩展管理页重新加载扩展，以启用 Wallhaven 权限');
 }
 
+async function fetchQianqianPage(page) {
+  const response = await fetch(QIANQIAN_LIST + '?page=' + page, {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(12000)
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  const html = await response.text();
+  const urls = [...new Set(html.match(QIANQIAN_IMAGE_PATTERN) || [])];
+  return {urls, page};
+}
+
+async function findQianqianDeck(deck, seen) {
+  let page = deck?.source === 'qianqian' ? deck.page || 0 : 0;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    page += 1;
+    let result;
+    try {
+      result = await fetchQianqianPage(page);
+    } catch {
+      return null;
+    }
+    if (!result.urls.length) {
+      page = 0;
+      continue;
+    }
+    const index = result.urls.findIndex(url => !seen.has(wallpaperKey(url)));
+    if (index >= 0) return {urls: result.urls, index, page};
+  }
+  return null;
+}
+
+async function loadQianqian(deck, seen) {
+  const found = await findQianqianDeck(deck, seen);
+  if (found) {
+    const index = await pickCachedIndex(found.urls, found.index);
+    const nextDeck = {
+      at: Date.now(),
+      source: 'qianqian',
+      month: '',
+      seed: '',
+      page: found.page,
+      urls: found.urls,
+      index,
+      currentUrl: found.urls[index]
+    };
+    state.deck = nextDeck;
+    await showWallpaper(nextDeck);
+    preloadWallpaper(nextDeck, {});
+    return;
+  }
+
+  state.wallpaperSourceUrl = '';
+  state.wallpaperUrl = '';
+  applyWallpaper();
+  const allowed = await hasQianqianPermission();
+  toast(allowed ? '千千壁纸获取失败，请检查网络' : '请在扩展管理页重新加载扩展，以启用千千壁纸权限');
+}
+
 async function loadFavorites(deck) {
   let entries = await listFavoriteEntries();
   if (state.favoriteTag === UNTAGGED_TAG) {
@@ -1596,6 +1664,11 @@ async function loadWallpaperUnlocked() {
 
   if (state.source === 'wallhaven') {
     await loadWallhaven(deck, seen);
+    return;
+  }
+
+  if (state.source === 'qianqian') {
+    await loadQianqian(deck, seen);
     return;
   }
 
@@ -1696,6 +1769,19 @@ async function stepWallpaper(delta) {
     if (delta > 0 && deck.index + 1 >= deck.urls.length) {
       const next = await findWallhavenDeck(deck, seen);
       if (next) deck = {...deck, urls: next.urls, index: next.index, seed: next.seed, page: next.page};
+    } else if (delta > 0 || deck.index > 0) {
+      deck.index += delta;
+    }
+    state.deck = deck;
+    await showWallpaper(deck);
+    preloadWallpaper(deck, {});
+    return;
+  }
+
+  if (deck.source === 'qianqian') {
+    if (delta > 0 && deck.index + 1 >= deck.urls.length) {
+      const next = await findQianqianDeck(deck, seen);
+      if (next) deck = {...deck, urls: next.urls, index: next.index, page: next.page};
     } else if (delta > 0 || deck.index > 0) {
       deck.index += delta;
     }
@@ -1833,6 +1919,9 @@ async function bootstrap() {
     if (state.wallpaper === 'random') loadWallpaper();
     if (state.source === 'wallhaven' && !(await hasWallhavenPermission())) {
       toast('Wallhaven 需要重新加载扩展后才能使用');
+    }
+    if (state.source === 'qianqian' && !(await hasQianqianPermission())) {
+      toast('千千壁纸需要重新加载扩展后才能使用');
     }
   } catch (error) {
     document.body.dataset.ready = 'true';

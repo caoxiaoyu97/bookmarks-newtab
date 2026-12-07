@@ -483,11 +483,12 @@ body[data-ready='true'] .app {
 
 .source-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
 .source-btn {
-  flex: 1;
+  flex: 1 1 calc(50% - 3px);
   padding: 6px 0;
   border: 1px solid var(--line-strong);
   border-radius: 9px;
