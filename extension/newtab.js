@@ -29,6 +29,7 @@ const gestureHint = document.getElementById('gestureHint');
 const groupsSection = document.getElementById('groups');
 const groupRow = document.getElementById('groupRow');
 const wallpaperEl = document.getElementById('wallpaper');
+const wallpaperVideo = document.getElementById('wallpaperVideo');
 const wallpaperBtn = document.getElementById('wallpaperBtn');
 const favoriteBtn = document.getElementById('favoriteBtn');
 const favoritesModal = document.getElementById('favoritesModal');
@@ -61,7 +62,8 @@ const ARCHIVE_BASE = 'https://bing.npanuhin.me/CN-zh';
 const ARCHIVE_MAX_MONTHS = 120;
 const WALLHAVEN_SEARCH =
   'https://wallhaven.cc/api/v1/search?sorting=random&purity=100&categories=111&ratios=16x9&atleast=2560x1440';
-const WALLPAPER_SOURCES = ['bing', 'wallhaven', 'favorites'];
+const QIANQIAN_LIST = 'https://qianqian.163.com/recommend/default/hot';
+const WALLPAPER_SOURCES = ['bing', 'wallhaven', 'qianqian', 'favorites'];
 const UNTAGGED_TAG = '__untagged__';
 const MONTH_CACHE_MS = 6 * 60 * 60 * 1000;
 const GROUP_COLORS = {
@@ -90,6 +92,7 @@ const state = {
   groups: [],
   wallpaper: 'none',
   source: 'bing',
+  wallpaperKind: 'image',
   favoriteTag: '',
   favoriteFilter: '',
   wallpaperUrl: '',
@@ -693,13 +696,28 @@ async function setTheme(theme, {persist = true} = {}) {
 
 function applyWallpaper() {
   const active = state.wallpaper === 'random' && Boolean(state.wallpaperUrl);
+  const isVideo = active && state.wallpaperKind === 'video';
   document.documentElement.dataset.wallpaper = active ? 'true' : 'false';
-  if (active) {
+  document.documentElement.dataset.wallpaperVideo = isVideo ? 'true' : 'false';
+  if (active && !isVideo) {
     wallpaperEl.style.setProperty('--wallpaper-image', 'url("' + state.wallpaperUrl.replace(/"/g, '%22') + '")');
-    document.documentElement.dataset.wallpaperSrc = state.wallpaperSourceUrl || state.wallpaperUrl;
   } else {
     wallpaperEl.style.removeProperty('--wallpaper-image');
+  }
+  if (active) {
+    document.documentElement.dataset.wallpaperSrc = state.wallpaperSourceUrl || state.wallpaperUrl;
+  } else {
     delete document.documentElement.dataset.wallpaperSrc;
+  }
+  if (isVideo) {
+    if (wallpaperVideo.getAttribute('src') !== state.wallpaperUrl) {
+      wallpaperVideo.setAttribute('src', state.wallpaperUrl);
+    }
+    wallpaperVideo.play().catch(() => {});
+  } else {
+    wallpaperVideo.pause();
+    wallpaperVideo.removeAttribute('src');
+    wallpaperVideo.load();
   }
   wallpaperBtn.dataset.active = state.wallpaper === 'random' ? 'true' : 'false';
   wallpaperBtn.setAttribute('aria-pressed', state.wallpaper === 'random' ? 'true' : 'false');
@@ -946,6 +964,14 @@ async function hasWallhavenPermission() {
   }
 }
 
+async function hasQianqianPermission() {
+  try {
+    return await chrome.permissions.contains({origins: ['https://qianqian.163.com/*']});
+  } catch {
+    return false;
+  }
+}
+
 async function fetchBingWallpapers() {
   const results = await Promise.allSettled([0, 8].map(async offset => {
     const response = await fetch(BING_WALLPAPER_BASE + '&idx=' + offset, {
@@ -982,12 +1008,19 @@ function normalizeWallpaperState(value) {
   const index = Number.isInteger(value.index)
     ? Math.min(Math.max(value.index, 0), urls.length - 1)
     : 0;
+  const kinds = {};
+  if (value.kinds && typeof value.kinds === 'object') {
+    for (const [url, kind] of Object.entries(value.kinds)) {
+      if (kind === 'video') kinds[url] = 'video';
+    }
+  }
   return {
     at: Number(value.at) || 0,
     source: WALLPAPER_SOURCES.includes(value.source) ? value.source : 'bing',
     month: typeof value.month === 'string' ? value.month : '',
     seed: typeof value.seed === 'string' ? value.seed : '',
     page: Number.isInteger(value.page) ? value.page : 0,
+    kinds,
     urls,
     index,
     currentUrl: typeof value.currentUrl === 'string' ? value.currentUrl : ''
@@ -1332,7 +1365,7 @@ async function warmWallpaperCache(deck, months) {
   const ahead = [];
   for (let step = 1; step <= IMAGE_CACHE_AHEAD + 1; step += 1) {
     const url = deck.urls[deck.index + step];
-    if (url) ahead.push(url);
+    if (url && deck.kinds?.[url] !== 'video') ahead.push(url);
   }
   if (deck.month && ahead.length < IMAGE_CACHE_AHEAD + 1) {
     try {
@@ -1369,16 +1402,19 @@ async function showWallpaper(deck) {
   } catch {
     // The current tab still shows the selected image.
   }
+  const kind = deck.kinds?.[url] === 'video' ? 'video' : 'image';
+  state.wallpaperKind = kind;
   state.wallpaperSourceUrl = url;
-  state.wallpaperUrl = await displayWallpaperUrl(url);
+  state.wallpaperUrl = kind === 'video' ? url : await displayWallpaperUrl(url);
   applyWallpaper();
   watchWallpaperImage();
   refreshFavoriteState();
 }
 
-async function applyStoredWallpaper(url) {
+async function applyStoredWallpaper(url, kind = 'image') {
+  state.wallpaperKind = kind;
   state.wallpaperSourceUrl = url;
-  state.wallpaperUrl = await displayWallpaperUrl(url);
+  state.wallpaperUrl = kind === 'video' ? url : await displayWallpaperUrl(url);
   applyWallpaper();
   refreshFavoriteState();
 }
@@ -1401,6 +1437,10 @@ async function toggleFavorite() {
   const url = state.wallpaperSourceUrl;
   if (!url) {
     toast('先打开背景图再收藏');
+    return;
+  }
+  if (state.wallpaperKind === 'video') {
+    toast('动态壁纸暂不支持收藏');
     return;
   }
   try {
@@ -1432,7 +1472,8 @@ async function toggleFavorite() {
 let archiveImageFailed = false;
 
 function watchWallpaperImage() {
-  if (archiveImageFailed || !state.wallpaperUrl || state.wallpaperUrl.startsWith('blob:')) return;
+  if (archiveImageFailed || state.wallpaperKind === 'video') return;
+  if (!state.wallpaperUrl || state.wallpaperUrl.startsWith('blob:')) return;
   const probe = new Image();
   probe.onerror = () => {
     if (archiveImageFailed || state.wallpaper !== 'random') return;
@@ -1523,6 +1564,95 @@ async function loadWallhaven(deck, seen) {
   toast(allowed ? 'Wallhaven 图片获取失败，请检查网络' : '请在扩展管理页重新加载扩展，以启用 Wallhaven 权限');
 }
 
+function extractQianqianEntries(html) {
+  const match = html.match(/<script[^>]*id="__NUXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+  if (!match) return [];
+  let data;
+  try {
+    data = JSON.parse(match[1]);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(data)) return [];
+  const pick = value => (typeof value === 'number' && Number.isInteger(value) ? data[value] : null);
+  const entries = [];
+  for (const item of data) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    if (typeof item.staticCover !== 'number') continue;
+    if (pick(item.format) === 'picture') {
+      const url = pick(item.cover) || pick(item.staticCover);
+      if (typeof url === 'string') entries.push({url, kind: 'image'});
+    } else {
+      const video = pick(item.previewVideo);
+      if (typeof video === 'string') entries.push({url: video, kind: 'video'});
+    }
+  }
+  return entries;
+}
+
+async function fetchQianqianPage(page) {
+  const response = await fetch(QIANQIAN_LIST + '?page=' + page, {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(12000)
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  const html = await response.text();
+  return {entries: extractQianqianEntries(html), page};
+}
+
+async function findQianqianDeck(deck, seen) {
+  let page = deck?.source === 'qianqian' ? deck.page || 0 : 0;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    page += 1;
+    let result;
+    try {
+      result = await fetchQianqianPage(page);
+    } catch {
+      return null;
+    }
+    if (!result.entries.length) {
+      page = 0;
+      continue;
+    }
+    const urls = [];
+    const kinds = {};
+    for (const entry of result.entries) {
+      if (urls.includes(entry.url)) continue;
+      urls.push(entry.url);
+      if (entry.kind === 'video') kinds[entry.url] = 'video';
+    }
+    const index = urls.findIndex(url => !seen.has(wallpaperKey(url)));
+    if (index >= 0) return {urls, kinds, index, page};
+  }
+  return null;
+}
+
+async function loadQianqian(deck, seen) {
+  const found = await findQianqianDeck(deck, seen);
+  if (found) {
+    const nextDeck = {
+      at: Date.now(),
+      source: 'qianqian',
+      month: '',
+      seed: '',
+      page: found.page,
+      kinds: found.kinds,
+      urls: found.urls,
+      index: found.index,
+      currentUrl: found.urls[found.index]
+    };
+    state.deck = nextDeck;
+    await showWallpaper(nextDeck);
+    preloadWallpaper(nextDeck, {});
+    return;
+  }
+  state.wallpaperSourceUrl = '';
+  state.wallpaperUrl = '';
+  applyWallpaper();
+  const allowed = await hasQianqianPermission();
+  toast(allowed ? '千千壁纸获取失败，请检查网络' : '请在扩展管理页重新加载扩展，以启用千千壁纸权限');
+}
+
 async function loadFavorites(deck) {
   let entries = await listFavoriteEntries();
   if (state.favoriteTag === UNTAGGED_TAG) {
@@ -1599,6 +1729,11 @@ async function loadWallpaperUnlocked() {
     return;
   }
 
+  if (state.source === 'qianqian') {
+    await loadQianqian(deck, seen);
+    return;
+  }
+
   const search = archiveImageFailed ? {found: null, hasData: false} : await findNewestUnseen(months, seen);
   if (search.found) {
     const found = search.found;
@@ -1619,7 +1754,7 @@ async function loadWallpaperUnlocked() {
 
   if (search.hasData) {
     if (deck?.currentUrl) {
-      await applyStoredWallpaper(deck.currentUrl);
+      await applyStoredWallpaper(deck.currentUrl, deck.kinds?.[deck.currentUrl] === 'video' ? 'video' : 'image');
       state.deck = deck;
     }
     await persistWallpaperMonths(months);
@@ -1650,7 +1785,7 @@ async function loadWallpaperUnlocked() {
   }
 
   if (deck?.currentUrl) {
-    await applyStoredWallpaper(deck.currentUrl);
+    await applyStoredWallpaper(deck.currentUrl, deck.kinds?.[deck.currentUrl] === 'video' ? 'video' : 'image');
     return;
   }
 
@@ -1696,6 +1831,19 @@ async function stepWallpaper(delta) {
     if (delta > 0 && deck.index + 1 >= deck.urls.length) {
       const next = await findWallhavenDeck(deck, seen);
       if (next) deck = {...deck, urls: next.urls, index: next.index, seed: next.seed, page: next.page};
+    } else if (delta > 0 || deck.index > 0) {
+      deck.index += delta;
+    }
+    state.deck = deck;
+    await showWallpaper(deck);
+    preloadWallpaper(deck, {});
+    return;
+  }
+
+  if (deck.source === 'qianqian') {
+    if (delta > 0 && deck.index + 1 >= deck.urls.length) {
+      const next = await findQianqianDeck(deck, seen);
+      if (next) deck = {...deck, urls: next.urls, kinds: next.kinds, index: next.index, page: next.page};
     } else if (delta > 0 || deck.index > 0) {
       deck.index += delta;
     }
@@ -1833,6 +1981,9 @@ async function bootstrap() {
     if (state.wallpaper === 'random') loadWallpaper();
     if (state.source === 'wallhaven' && !(await hasWallhavenPermission())) {
       toast('Wallhaven 需要重新加载扩展后才能使用');
+    }
+    if (state.source === 'qianqian' && !(await hasQianqianPermission())) {
+      toast('千千壁纸需要重新加载扩展后才能使用');
     }
   } catch (error) {
     document.body.dataset.ready = 'true';

@@ -7,7 +7,9 @@
     <link rel="stylesheet" href="newtab.css">
   </head>
   <body>
-    <div class="wallpaper" id="wallpaper" aria-hidden="true"></div>
+    <div class="wallpaper" id="wallpaper" aria-hidden="true">
+      <video class="wallpaper-video" id="wallpaperVideo" muted loop playsinline preload="auto"></video>
+    </div>
     <button class="wallpaper-edge prev" id="wallpaperPrev" type="button" aria-label="上一张背景图"></button>
     <button class="wallpaper-edge next" id="wallpaperNext" type="button" aria-label="下一张背景图"></button>
     <div class="immersive-zone" id="immersiveZone" aria-hidden="true"></div>
@@ -84,6 +86,7 @@
         <div class="source-row" id="sourceRow">
           <button type="button" class="source-btn" data-source="bing">Bing</button>
           <button type="button" class="source-btn" data-source="wallhaven">Wallhaven</button>
+          <button type="button" class="source-btn" data-source="qianqian">千千</button>
           <button type="button" class="source-btn" data-source="favorites">收藏</button>
         </div>
         <div class="source-tags" id="favoriteTagField" hidden>

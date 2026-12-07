@@ -503,6 +503,50 @@ try {
   assert.equal(await readStorage(second, 'wallpaperMode'), 'none');
   step('背景图顺序播放、上一张/下一张、关闭');
 
+  const makeJpeg = (width, height, color) => second.evaluate(({w, h, fill}) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const context = canvas.getContext('2d');
+    const gradient = context.createLinearGradient(0, 0, w, h);
+    gradient.addColorStop(0, fill);
+    gradient.addColorStop(1, '#ffffff');
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, w, h);
+    return canvas.toDataURL('image/jpeg', 0.7).split(',')[1];
+  }, {w: width, h: height, fill: color}).then(data => Buffer.from(data, 'base64'));
+  const bigJpeg = await makeJpeg(1920, 1080, '#2266cc');
+
+  const qianqianPayload = (image, video) => JSON.stringify([
+    {format: 2, cover: 3, staticCover: 3},
+    {format: 4, previewVideo: 5, staticCover: 3},
+    'picture',
+    'https://duoduowallpaper.fp.ps.netease.com/file/' + image,
+    'video',
+    'https://duoduowallpaper.fp.ps.netease.com/file/' + video
+  ]);
+  await second.route('https://qianqian.163.com/recommend/default/hot*', route => {
+    const page = Number(new URL(route.request().url()).searchParams.get('page') || 1);
+    const payload = page === 1 ? qianqianPayload('q1', 'q2') : qianqianPayload('q3', 'q4');
+    const html = '<html><body><script type="application/json" id="__NUXT_DATA__">'
+      + payload + '</script></body></html>';
+    return route.fulfill({status: 200, contentType: 'text/html', body: html});
+  });
+  for (const name of ['q1', 'q3']) {
+    await second.route('https://duoduowallpaper.fp.ps.netease.com/file/' + name, route => route.fulfill({
+      status: 200,
+      contentType: 'image/jpeg',
+      body: bigJpeg
+    }));
+  }
+  for (const name of ['q2', 'q4']) {
+    await second.route('https://duoduowallpaper.fp.ps.netease.com/file/' + name, route => route.fulfill({
+      status: 200,
+      contentType: 'video/mp4',
+      body: Buffer.from([0, 0, 0, 16, 102, 116, 121, 112])
+    }));
+  }
+
   await second.route('https://wallhaven.cc/api/v1/search**', route => {
     const page = Number(new URL(route.request().url()).searchParams.get('page') || 1);
     const names = page === 1 ? ['h1', 'h2'] : ['h3', 'h4'];
@@ -585,6 +629,21 @@ try {
   await second.waitForFunction(() => [...document.querySelectorAll('#favoriteTagSelect option')].map(option => option.value).includes('风景'), null, {timeout: 8000});
   step('收藏管理：打标签与按标签筛选');
 
+  await second.click('.source-btn[data-source="qianqian"]');
+  await second.waitForFunction(() => (document.documentElement.dataset.wallpaperSrc || '').includes('duoduowallpaper'), null, {timeout: 15000});
+  await second.waitForTimeout(600);
+  const qqFirst = await second.evaluate(() => document.documentElement.dataset.wallpaperSrc);
+  assert.ok(/\/q[1-4]$/.test(qqFirst));
+  let videoSeen = await second.evaluate(() => document.documentElement.dataset.wallpaperVideo === 'true');
+  for (let attempt = 0; attempt < 2 && !videoSeen; attempt += 1) {
+    await second.click('#wallpaperNext');
+    await second.waitForTimeout(800);
+    videoSeen = await second.evaluate(() => document.documentElement.dataset.wallpaperVideo === 'true');
+  }
+  assert.equal(videoSeen, true);
+  const qqVideoSrc = await second.evaluate(() => document.getElementById('wallpaperVideo').getAttribute('src'));
+  assert.ok(/\/q[24]$/.test(qqVideoSrc));
+  step('千千静态原图与动态视频');
 
   const createdGroup = await second.evaluate(async base => {
     const call = (fn, ...args) => new Promise((resolve, reject) => {

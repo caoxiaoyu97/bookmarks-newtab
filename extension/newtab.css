@@ -76,6 +76,23 @@ html[data-wallpaper='true'] .wallpaper {
   display: block;
 }
 
+.wallpaper-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: none;
+}
+
+html[data-wallpaper-video='true'] .wallpaper-video {
+  display: block;
+}
+
+html[data-wallpaper-video='true'] .wallpaper {
+  background-image: none;
+}
+
 .wallpaper::after {
   content: '';
   position: absolute;
@@ -488,7 +505,7 @@ body[data-ready='true'] .app {
 }
 
 .source-btn {
-  flex: 1 1 28%;
+  flex: 1 1 calc(50% - 3px);
   padding: 6px 0;
   border: 1px solid var(--line-strong);
   border-radius: 9px;
