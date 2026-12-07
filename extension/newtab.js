@@ -1535,6 +1535,29 @@ async function loadWallhaven(deck, seen) {
   toast(allowed ? 'Wallhaven 图片获取失败，请检查网络' : '请在扩展管理页重新加载扩展，以启用 Wallhaven 权限');
 }
 
+function extractQianqianCovers(html) {
+  const match = html.match(/<script[^>]*id="__NUXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+  if (!match) return [];
+  let data;
+  try {
+    data = JSON.parse(match[1]);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(data)) return [];
+  const covers = new Set();
+  for (const item of data) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    for (const field of ['cover', 'staticCover']) {
+      const index = item[field];
+      if (typeof index !== 'number') continue;
+      const url = data[index];
+      if (typeof url === 'string' && url.startsWith('https://duoduowallpaper')) covers.add(url);
+    }
+  }
+  return [...covers];
+}
+
 async function fetchQianqianPage(page) {
   const response = await fetch(QIANQIAN_LIST + '?page=' + page, {
     cache: 'no-store',
@@ -1542,7 +1565,8 @@ async function fetchQianqianPage(page) {
   });
   if (!response.ok) throw new Error('HTTP ' + response.status);
   const html = await response.text();
-  const urls = [...new Set(html.match(QIANQIAN_IMAGE_PATTERN) || [])];
+  const covers = extractQianqianCovers(html);
+  const urls = covers.length ? covers : [...new Set(html.match(QIANQIAN_IMAGE_PATTERN) || [])];
   return {urls, page};
 }
 
@@ -1586,7 +1610,8 @@ async function loadQianqian(deck, seen) {
   for (let attempt = 0; attempt < 4 && !picked; attempt += 1) {
     const found = await findQianqianDeck(cursor, seen);
     if (!found) break;
-    for (let index = found.index; index < found.urls.length; index += 1) {
+    const scanEnd = Math.min(found.urls.length, found.index + 6);
+    for (let index = found.index; index < scanEnd; index += 1) {
       const url = found.urls[index];
       if (seen.has(wallpaperKey(url))) continue;
       if (await isBigEnoughWallpaper(url)) {

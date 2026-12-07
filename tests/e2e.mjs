@@ -538,12 +538,19 @@ try {
   const bigJpeg = await makeJpeg(1920, 1080, '#2266cc');
   const smallJpeg = await makeJpeg(800, 800, '#333333');
 
+  const qianqianPayload = names => JSON.stringify([
+    {staticCover: 1},
+    'https://duoduowallpaper.fp.ps.netease.com/file/' + names[0],
+    'https://duoduowallpaper.fp.ps.netease.com/file/' + names[1],
+    {staticCover: 2},
+    'https://duoduowallpaper.fp.ps.netease.com/file/ignored.mp4'
+  ]);
   await second.route('https://qianqian.163.com/recommend/default/hot*', route => {
     const page = Number(new URL(route.request().url()).searchParams.get('page') || 1);
-    const names = page === 1 ? ['q1', 'q2'] : ['q3', 'q4'];
-    const html = '<html><body>' + names
-      .map(name => '<img src="https://duoduowallpaper.fp.ps.netease.com/file/' + name + '">')
-      .join('') + '</body></html>';
+    const names = page === 1 ? ['q2', 'q3'] : ['q4', 'q5'];
+    const payload = qianqianPayload(names);
+    const html = '<html><body><script type="application/json" id="__NUXT_DATA__">'
+      + payload + '</script><img src="https://duoduowallpaper.fp.ps.netease.com/file/q1"></body></html>';
     return route.fulfill({status: 200, contentType: 'text/html', body: html});
   });
   await second.route('https://duoduowallpaper.fp.ps.netease.com/file/q1', route => route.fulfill({
@@ -551,7 +558,7 @@ try {
     contentType: 'image/jpeg',
     body: smallJpeg
   }));
-  for (const name of ['q2', 'q3', 'q4']) {
+  for (const name of ['q2', 'q3', 'q4', 'q5']) {
     await second.route('https://duoduowallpaper.fp.ps.netease.com/file/' + name, route => route.fulfill({
       status: 200,
       contentType: 'image/jpeg',
