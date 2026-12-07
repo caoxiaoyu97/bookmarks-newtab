@@ -11,15 +11,13 @@
     "https://www.bing.com/*",
     "https://bing.npanuhin.me/*",
     "https://wallhaven.cc/*",
-    "https://w.wallhaven.cc/*",
-    "https://qianqian.163.com/*",
-    "https://duoduowallpaper.fp.ps.netease.com/*"
+    "https://w.wallhaven.cc/*"
   ],
   "background": {
     "service_worker": "background.js"
   },
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' data: blob: https://cn.bing.com https://www.bing.com https://bing.npanuhin.me https://w.wallhaven.cc https://duoduowallpaper.fp.ps.netease.com"
+    "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' data: blob: https://cn.bing.com https://www.bing.com https://bing.npanuhin.me https://w.wallhaven.cc"
   },
   "chrome_url_overrides": {
     "newtab": "newtab.html"
