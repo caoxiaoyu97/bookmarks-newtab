@@ -435,6 +435,47 @@ body[data-ready='true'] .app {
   cursor: pointer;
 }
 
+.source-group {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-strong);
+}
+
+.source-label {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.source-row {
+  display: flex;
+  gap: 6px;
+}
+
+.source-btn {
+  flex: 1;
+  padding: 6px 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-soft);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.source-btn:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.source-btn[data-active='true'] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
 .theme-btn:hover {
   color: var(--accent);
   border-color: var(--accent);

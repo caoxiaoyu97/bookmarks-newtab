@@ -503,6 +503,38 @@ try {
   assert.equal(await readStorage(second, 'wallpaperMode'), 'none');
   step('背景图顺序播放、上一张/下一张、关闭');
 
+  await second.route('https://wallhaven.cc/api/v1/search**', route => {
+    const page = Number(new URL(route.request().url()).searchParams.get('page') || 1);
+    const names = page === 1 ? ['h1', 'h2'] : ['h3', 'h4'];
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        meta: {seed: 'seed1', last_page: 3, current_page: page},
+        data: names.map(name => ({id: name, path: 'https://w.wallhaven.cc/full/' + name + '.jpg'}))
+      })
+    });
+  });
+  for (const name of ['h1', 'h2', 'h3', 'h4']) {
+    await second.route('https://w.wallhaven.cc/full/' + name + '.jpg', route => route.fulfill({
+      status: 200,
+      contentType: 'image/jpeg',
+      path: path.join(root, 'docs/preview.jpg')
+    }));
+  }
+  await second.click('#wallpaperBtn');
+  await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true');
+  await second.click('#opacityBtn');
+  await second.click('.source-btn[data-source="wallhaven"]');
+  await second.waitForFunction(() => (document.documentElement.dataset.wallpaperSrc || '').startsWith('https://w.wallhaven.cc/'), null, {timeout: 15000});
+  const whFirst = await second.evaluate(() => document.documentElement.dataset.wallpaperSrc);
+  assert.match(whFirst, /wallhaven\.cc\/full\/h[12]\.jpg$/);
+  await second.click('#wallpaperNext');
+  await second.waitForFunction(previous => document.documentElement.dataset.wallpaperSrc !== previous, whFirst, {timeout: 8000});
+  const whSecond = await second.evaluate(() => document.documentElement.dataset.wallpaperSrc);
+  assert.notEqual(whSecond, whFirst);
+  step('切换 Wallhaven 图源并翻页');
+
   const createdGroup = await second.evaluate(async base => {
     const call = (fn, ...args) => new Promise((resolve, reject) => {
       fn(...args, result => {

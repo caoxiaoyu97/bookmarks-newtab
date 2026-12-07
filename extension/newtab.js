@@ -36,6 +36,7 @@ const opacityBtn = document.getElementById('opacityBtn');
 const opacityPanel = document.getElementById('opacityPanel');
 const opacityRange = document.getElementById('opacityRange');
 const opacityValue = document.getElementById('opacityValue');
+const sourceRow = document.getElementById('sourceRow');
 
 const THEME_ORDER = ['system', 'light', 'dark'];
 const THEME_NAMES = {system: '跟随系统', light: '浅色', dark: '深色'};
@@ -48,6 +49,9 @@ const BING_WALLPAPER_BASE = 'https://cn.bing.com/HPImageArchive.aspx?format=js&n
 const BING_ORIGINS = ['https://cn.bing.com/*', 'https://www.bing.com/*'];
 const ARCHIVE_BASE = 'https://bing.npanuhin.me/CN-zh';
 const ARCHIVE_MAX_MONTHS = 120;
+const WALLHAVEN_SEARCH =
+  'https://wallhaven.cc/api/v1/search?sorting=random&purity=100&categories=111&ratios=16x9&atleast=2560x1440';
+const WALLPAPER_SOURCES = ['bing', 'wallhaven'];
 const MONTH_CACHE_MS = 6 * 60 * 60 * 1000;
 const GROUP_COLORS = {
   grey: '#9aa4b2',
@@ -74,6 +78,7 @@ const state = {
   theme: 'system',
   groups: [],
   wallpaper: 'none',
+  source: 'bing',
   wallpaperUrl: '',
   wallpaperSourceUrl: '',
   surfaceOpacity: 0.82
@@ -705,6 +710,30 @@ function setOpacityPanel(open) {
   opacityBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 
+function applySourceButtons() {
+  for (const button of sourceRow.querySelectorAll('.source-btn')) {
+    button.dataset.active = button.dataset.source === state.source ? 'true' : 'false';
+  }
+}
+
+async function setWallpaperSource(source) {
+  const next = WALLPAPER_SOURCES.includes(source) ? source : 'bing';
+  if (next === state.source) return;
+  state.source = next;
+  applySourceButtons();
+  try {
+    await storageSet({wallpaperSource: next});
+  } catch {
+    toast('图源设置保存失败');
+    return;
+  }
+  if (state.wallpaper === 'random') {
+    state.wallpaperUrl = '';
+    applyWallpaper();
+    loadWallpaper();
+  }
+}
+
 function setImmersive(active) {
   if (active) {
     document.documentElement.dataset.immersive = 'true';
@@ -810,7 +839,10 @@ function normalizeWallpaperState(value) {
     : 0;
   return {
     at: Number(value.at) || 0,
+    source: value.source === 'wallhaven' ? 'wallhaven' : 'bing',
     month: typeof value.month === 'string' ? value.month : '',
+    seed: typeof value.seed === 'string' ? value.seed : '',
+    page: Number.isInteger(value.page) ? value.page : 0,
     urls,
     index,
     currentUrl: typeof value.currentUrl === 'string' ? value.currentUrl : ''
@@ -1121,7 +1153,7 @@ async function showWallpaper(deck) {
   state.wallpaperSourceUrl = url;
   state.wallpaperUrl = await displayWallpaperUrl(url);
   applyWallpaper();
-  watchArchiveImage(deck);
+  watchWallpaperImage();
 }
 
 async function applyStoredWallpaper(url) {
@@ -1132,8 +1164,8 @@ async function applyStoredWallpaper(url) {
 
 let archiveImageFailed = false;
 
-function watchArchiveImage(deck) {
-  if (!deck.month || archiveImageFailed) return;
+function watchWallpaperImage() {
+  if (archiveImageFailed || !state.wallpaperUrl || state.wallpaperUrl.startsWith('blob:')) return;
   const probe = new Image();
   probe.onerror = () => {
     if (archiveImageFailed || state.wallpaper !== 'random') return;
@@ -1156,6 +1188,68 @@ async function loadWallpaper() {
   await withWallpaperLock(loadWallpaperUnlocked);
 }
 
+async function fetchWallhavenPage(seed, page) {
+  const query = WALLHAVEN_SEARCH + '&page=' + page + (seed ? '&seed=' + encodeURIComponent(seed) : '');
+  const response = await fetch(query, {cache: 'no-store', signal: AbortSignal.timeout(8000)});
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  const data = await response.json();
+  const urls = (Array.isArray(data.data) ? data.data : [])
+    .filter(item => typeof item?.path === 'string')
+    .map(item => item.path);
+  return {
+    urls,
+    seed: typeof data.meta?.seed === 'string' ? data.meta.seed : seed,
+    page
+  };
+}
+
+async function findWallhavenDeck(deck, seen) {
+  let seed = deck?.source === 'wallhaven' ? deck.seed || '' : '';
+  let page = deck?.source === 'wallhaven' ? deck.page || 0 : 0;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    page += 1;
+    let result;
+    try {
+      result = await fetchWallhavenPage(seed, page);
+    } catch {
+      return null;
+    }
+    if (!result.urls.length) {
+      seed = '';
+      page = 0;
+      continue;
+    }
+    seed = result.seed;
+    const index = result.urls.findIndex(url => !seen.has(wallpaperKey(url)));
+    if (index >= 0) return {urls: result.urls, index, seed, page};
+  }
+  return null;
+}
+
+async function loadWallhaven(deck, seen) {
+  const found = await findWallhavenDeck(deck, seen);
+  if (found) {
+    const index = await pickCachedIndex(found.urls, found.index);
+    const nextDeck = {
+      at: Date.now(),
+      source: 'wallhaven',
+      seed: found.seed,
+      page: found.page,
+      urls: found.urls,
+      index,
+      currentUrl: found.urls[index]
+    };
+    await showWallpaper(nextDeck);
+    preloadWallpaper(nextDeck, {});
+    return;
+  }
+  if (deck?.currentUrl) {
+    await applyStoredWallpaper(deck.currentUrl);
+    return;
+  }
+  toast('Wallhaven 图片获取失败，请检查网络后重试');
+}
+
 async function loadWallpaperUnlocked() {
   if (state.wallpaper !== 'random') return;
   let deck = null;
@@ -1172,6 +1266,11 @@ async function loadWallpaperUnlocked() {
     months = normalizeWallpaperMonths(stored.wallpaperMonths);
   } catch {
     deck = null;
+  }
+
+  if (state.source === 'wallhaven') {
+    await loadWallhaven(deck, seen);
+    return;
   }
 
   const search = archiveImageFailed ? {found: null, hasData: false} : await findNewestUnseen(months, seen);
@@ -1236,15 +1335,29 @@ async function stepWallpaper(delta) {
   if (state.wallpaper !== 'random') return;
   let deck = null;
   let months = {};
+  let seen = new Set();
   try {
-    const stored = await storageGet({wallpaperState: null, wallpaperMonths: {}});
+    const stored = await storageGet({wallpaperState: null, wallpaperMonths: {}, seenWallpapers: []});
     deck = normalizeWallpaperState(stored.wallpaperState);
     months = normalizeWallpaperMonths(stored.wallpaperMonths);
+    seen = new Set(Array.isArray(stored.seenWallpapers) ? stored.seenWallpapers : []);
   } catch {
     deck = null;
   }
   if (!deck) {
     await loadWallpaper();
+    return;
+  }
+
+  if (deck.source === 'wallhaven') {
+    if (delta > 0 && deck.index + 1 >= deck.urls.length) {
+      const next = await findWallhavenDeck(deck, seen);
+      if (next) deck = {...deck, urls: next.urls, index: next.index, seed: next.seed, page: next.page};
+    } else if (delta > 0 || deck.index > 0) {
+      deck.index += delta;
+    }
+    await showWallpaper(deck);
+    preloadWallpaper(deck, {});
     return;
   }
 
@@ -1356,11 +1469,13 @@ async function startFolder() {
 
 async function bootstrap() {
   try {
-    const stored = await storageGet({lockedFolderId: null, theme: 'system', savedGroups: [], wallpaperMode: 'none', surfaceOpacity: 0.82});
+    const stored = await storageGet({lockedFolderId: null, theme: 'system', savedGroups: [], wallpaperMode: 'none', wallpaperSource: 'bing', surfaceOpacity: 0.82});
     state.lockedId = typeof stored.lockedFolderId === 'string' ? stored.lockedFolderId : null;
     state.groups = normalizeGroups(stored.savedGroups);
     state.wallpaper = stored.wallpaperMode === 'random' ? 'random' : 'none';
+    state.source = stored.wallpaperSource === 'wallhaven' ? 'wallhaven' : 'bing';
     applySurfaceOpacity(typeof stored.surfaceOpacity === 'number' ? stored.surfaceOpacity : 0.82);
+    applySourceButtons();
     await setTheme(stored.theme, {persist: false});
     applyWallpaper();
     state.currentId = await startFolder();
@@ -1386,6 +1501,11 @@ wallpaperNext.addEventListener('click', () => stepWallpaper(1));
 opacityBtn.addEventListener('click', event => {
   event.stopPropagation();
   setOpacityPanel(opacityPanel.hidden);
+});
+sourceRow.addEventListener('click', event => {
+  const button = event.target.closest('.source-btn');
+  if (!button) return;
+  setWallpaperSource(button.dataset.source).catch(() => toast('图源切换失败'));
 });
 opacityPanel.addEventListener('click', event => event.stopPropagation());
 bindImmersive(immersiveZone, 'zone');
@@ -1435,6 +1555,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   if (changes.surfaceOpacity) {
     applySurfaceOpacity(changes.surfaceOpacity.newValue);
+  }
+  if (changes.wallpaperSource) {
+    state.source = changes.wallpaperSource.newValue === 'wallhaven' ? 'wallhaven' : 'bing';
+    applySourceButtons();
   }
 });
 
