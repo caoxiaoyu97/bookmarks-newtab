@@ -86,6 +86,11 @@
           <button type="button" class="source-btn" data-source="wallhaven">Wallhaven</button>
           <button type="button" class="source-btn" data-source="favorites">收藏</button>
         </div>
+        <label class="source-tags" id="favoriteTagField" hidden>
+          <span class="source-label">收藏标签</span>
+          <select id="favoriteTagSelect"></select>
+        </label>
+        <button type="button" class="source-manage" id="manageFavoritesBtn">管理收藏</button>
       </div>
     </div>
     <div class="gesture-hint" id="gestureHint" aria-hidden="true">
@@ -95,6 +100,18 @@
       <span>返回上一级</span>
     </div>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <div class="favorites-modal" id="favoritesModal" hidden>
+      <section class="favorites-dialog" role="dialog" aria-label="收藏管理">
+        <header class="favorites-head">
+          <h2>收藏背景</h2>
+          <span class="favorites-count" id="favoritesCount"></span>
+          <button type="button" class="favorites-close" id="favoritesClose" aria-label="关闭">&times;</button>
+        </header>
+        <div class="favorites-tags" id="favoriteTagRow"></div>
+        <div class="favorites-grid" id="favoritesGrid"></div>
+        <p class="favorites-empty" id="favoritesEmpty" hidden>还没有收藏的图，点右上角爱心收藏当前背景。</p>
+      </section>
+    </div>
     <script type="module" src="newtab.js"></script>
   </body>
 </html>

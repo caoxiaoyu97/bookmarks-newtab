@@ -31,6 +31,15 @@ const groupRow = document.getElementById('groupRow');
 const wallpaperEl = document.getElementById('wallpaper');
 const wallpaperBtn = document.getElementById('wallpaperBtn');
 const favoriteBtn = document.getElementById('favoriteBtn');
+const favoritesModal = document.getElementById('favoritesModal');
+const favoritesGrid = document.getElementById('favoritesGrid');
+const favoritesCount = document.getElementById('favoritesCount');
+const favoritesEmpty = document.getElementById('favoritesEmpty');
+const favoriteTagRow = document.getElementById('favoriteTagRow');
+const favoriteTagField = document.getElementById('favoriteTagField');
+const favoriteTagSelect = document.getElementById('favoriteTagSelect');
+const manageFavoritesBtn = document.getElementById('manageFavoritesBtn');
+const favoritesClose = document.getElementById('favoritesClose');
 const wallpaperPrev = document.getElementById('wallpaperPrev');
 const wallpaperNext = document.getElementById('wallpaperNext');
 const opacityBtn = document.getElementById('opacityBtn');
@@ -80,6 +89,8 @@ const state = {
   groups: [],
   wallpaper: 'none',
   source: 'bing',
+  favoriteTag: '',
+  favoriteFilter: '',
   wallpaperUrl: '',
   wallpaperSourceUrl: '',
   surfaceOpacity: 0.82
@@ -722,6 +733,7 @@ async function setWallpaperSource(source) {
   if (next === state.source) return;
   state.source = next;
   applySourceButtons();
+  refreshTagOptions().catch(() => {});
   try {
     await storageSet({wallpaperSource: next});
   } catch {
@@ -734,6 +746,107 @@ async function setWallpaperSource(source) {
     applyWallpaper();
     loadWallpaper();
   }
+}
+
+let favoritePreviewUrls = [];
+
+async function refreshTagOptions() {
+  const cards = await loadFavoriteCards();
+  const tags = [...new Set(cards.flatMap(card => card.tags))].sort((first, second) => first.localeCompare(second, 'zh'));
+  favoriteTagSelect.replaceChildren();
+  for (const tag of ['', ...tags]) {
+    const option = document.createElement('option');
+    option.value = tag;
+    option.textContent = tag || '全部';
+    favoriteTagSelect.append(option);
+  }
+  if (!tags.includes(state.favoriteTag)) state.favoriteTag = '';
+  favoriteTagSelect.value = state.favoriteTag;
+  favoriteTagField.hidden = state.source !== 'favorites' || tags.length === 0;
+}
+
+async function renderFavorites() {
+  const cards = await loadFavoriteCards();
+  const tags = [...new Set(cards.flatMap(card => card.tags))].sort((first, second) => first.localeCompare(second, 'zh'));
+  if (state.favoriteFilter && !tags.includes(state.favoriteFilter)) state.favoriteFilter = '';
+
+  favoriteTagRow.replaceChildren();
+  for (const tag of ['', ...tags]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'favorite-tag';
+    button.textContent = tag || '全部';
+    button.dataset.tag = tag;
+    button.dataset.active = tag === state.favoriteFilter ? 'true' : 'false';
+    favoriteTagRow.append(button);
+  }
+  favoriteTagRow.hidden = tags.length === 0;
+
+  for (const url of favoritePreviewUrls) URL.revokeObjectURL(url);
+  favoritePreviewUrls = [];
+
+  const visible = state.favoriteFilter
+    ? cards.filter(card => card.tags.includes(state.favoriteFilter))
+    : cards;
+
+  favoritesGrid.replaceChildren();
+  for (const card of visible) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'favorite-card';
+    wrapper.dataset.url = card.url;
+
+    const image = document.createElement('img');
+    const preview = URL.createObjectURL(card.blob);
+    favoritePreviewUrls.push(preview);
+    image.src = preview;
+    image.alt = '收藏的背景';
+    image.loading = 'lazy';
+
+    const chips = document.createElement('div');
+    chips.className = 'favorite-card-tags';
+    for (const tag of card.tags) {
+      const chip = document.createElement('span');
+      chip.className = 'favorite-chip';
+      chip.textContent = tag;
+      chips.append(chip);
+    }
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = '标签，逗号分隔';
+    input.value = card.tags.join(', ');
+    input.dataset.role = 'tags';
+
+    const actions = document.createElement('div');
+    actions.className = 'favorite-card-actions';
+    const useButton = document.createElement('button');
+    useButton.type = 'button';
+    useButton.dataset.action = 'use';
+    useButton.textContent = '设为背景';
+    const deleteButton = document.createElement('button');
+    deleteButton.type = 'button';
+    deleteButton.dataset.action = 'delete';
+    deleteButton.textContent = '删除';
+    actions.append(useButton, deleteButton);
+
+    wrapper.append(image, chips, input, actions);
+    favoritesGrid.append(wrapper);
+  }
+
+  favoritesCount.textContent = visible.length + ' 张';
+  favoritesEmpty.hidden = visible.length > 0;
+}
+
+async function openFavorites() {
+  setOpacityPanel(false);
+  favoritesModal.hidden = false;
+  await renderFavorites();
+}
+
+function closeFavorites() {
+  favoritesModal.hidden = true;
+  for (const url of favoritePreviewUrls) URL.revokeObjectURL(url);
+  favoritePreviewUrls = [];
 }
 
 function setImmersive(active) {
@@ -1046,6 +1159,36 @@ async function listFavoriteEntries() {
   }
 }
 
+function favoriteTags(record) {
+  return Array.isArray(record?.tags) ? record.tags.filter(tag => typeof tag === 'string') : [];
+}
+
+function parseTags(value) {
+  const tags = [];
+  for (const part of String(value || '').split(/[,，、\s]+/)) {
+    const tag = part.trim().slice(0, 12);
+    if (tag && !tags.includes(tag)) tags.push(tag);
+  }
+  return tags.slice(0, 8);
+}
+
+async function writeFavoriteTags(url, tags) {
+  const record = await readFavorite(url);
+  if (!record?.blob) return;
+  await writeFavorite(url, {blob: record.blob, at: Number(record.at) || 0, tags});
+}
+
+async function loadFavoriteCards() {
+  const entries = await listFavoriteEntries();
+  const cards = [];
+  for (const entry of entries) {
+    const record = await readFavorite(entry.key);
+    if (!record?.blob) continue;
+    cards.push({url: entry.key, at: entry.at, tags: favoriteTags(record), blob: record.blob});
+  }
+  return cards;
+}
+
 async function readCachedImage(url) {
   try {
     const record = await runImageCache('readonly', store => store.get(url));
@@ -1249,6 +1392,7 @@ async function toggleFavorite() {
       toast('已收藏，可在设置里切到「收藏」图源');
     }
     await refreshFavoriteState();
+    await refreshTagOptions();
     if (state.source === 'favorites') loadWallpaper();
   } catch {
     toast('收藏失败');
@@ -1345,9 +1489,17 @@ async function loadWallhaven(deck, seen) {
 }
 
 async function loadFavorites(deck) {
-  const entries = await listFavoriteEntries();
+  let entries = await listFavoriteEntries();
+  if (state.favoriteTag) {
+    const filtered = [];
+    for (const entry of entries) {
+      const record = await readFavorite(entry.key);
+      if (favoriteTags(record).includes(state.favoriteTag)) filtered.push(entry);
+    }
+    entries = filtered;
+  }
   if (!entries.length) {
-    toast('还没有收藏的背景图，点右上角爱心收藏当前这张');
+    toast(state.favoriteTag ? '这个标签下还没有收藏的图' : '还没有收藏的背景图，点右上角爱心收藏当前这张');
     return;
   }
   const urls = entries.map(entry => entry.key);
@@ -1612,14 +1764,16 @@ async function startFolder() {
 
 async function bootstrap() {
   try {
-    const stored = await storageGet({lockedFolderId: null, theme: 'system', savedGroups: [], wallpaperMode: 'none', wallpaperSource: 'bing', surfaceOpacity: 0.82});
+    const stored = await storageGet({lockedFolderId: null, theme: 'system', savedGroups: [], wallpaperMode: 'none', wallpaperSource: 'bing', favoriteTag: '', surfaceOpacity: 0.82});
     state.lockedId = typeof stored.lockedFolderId === 'string' ? stored.lockedFolderId : null;
     state.groups = normalizeGroups(stored.savedGroups);
     state.wallpaper = stored.wallpaperMode === 'random' ? 'random' : 'none';
     state.source = WALLPAPER_SOURCES.includes(stored.wallpaperSource) ? stored.wallpaperSource : 'bing';
+    state.favoriteTag = typeof stored.favoriteTag === 'string' ? stored.favoriteTag : '';
     applySurfaceOpacity(typeof stored.surfaceOpacity === 'number' ? stored.surfaceOpacity : 0.82);
     applySourceButtons();
     refreshFavoriteState();
+    refreshTagOptions().catch(() => {});
     await setTheme(stored.theme, {persist: false});
     applyWallpaper();
     state.currentId = await startFolder();
@@ -1640,6 +1794,54 @@ themeBtn.addEventListener('click', () => {
 });
 wallpaperBtn.addEventListener('click', toggleWallpaper);
 favoriteBtn.addEventListener('click', () => toggleFavorite());
+manageFavoritesBtn.addEventListener('click', () => {
+  openFavorites().catch(() => toast('收藏列表加载失败'));
+});
+favoritesClose.addEventListener('click', closeFavorites);
+favoritesModal.addEventListener('click', event => {
+  if (event.target === favoritesModal) closeFavorites();
+});
+favoriteTagRow.addEventListener('click', event => {
+  const button = event.target.closest('.favorite-tag');
+  if (!button) return;
+  state.favoriteFilter = button.dataset.tag || '';
+  renderFavorites().catch(() => {});
+});
+favoritesGrid.addEventListener('change', event => {
+  const input = event.target.closest('input[data-role="tags"]');
+  if (!input) return;
+  const url = input.closest('.favorite-card')?.dataset.url;
+  if (!url) return;
+  writeFavoriteTags(url, parseTags(input.value))
+    .then(() => Promise.all([renderFavorites(), refreshTagOptions()]))
+    .catch(() => toast('标签保存失败'));
+});
+favoritesGrid.addEventListener('click', event => {
+  const button = event.target.closest('button[data-action]');
+  if (!button) return;
+  const url = event.target.closest('.favorite-card')?.dataset.url;
+  if (!url) return;
+  if (button.dataset.action === 'delete') {
+    deleteFavorite(url)
+      .then(() => Promise.all([renderFavorites(), refreshTagOptions(), refreshFavoriteState()]))
+      .catch(() => toast('删除失败'));
+    return;
+  }
+  applyStoredWallpaper(url)
+    .then(() => {
+      state.deck = {at: Date.now(), source: 'favorites', month: '', seed: '', page: 0, urls: [url], index: 0, currentUrl: url};
+      closeFavorites();
+    })
+    .catch(() => toast('切换失败'));
+});
+favoriteTagSelect.addEventListener('change', () => {
+  state.favoriteTag = favoriteTagSelect.value;
+  storageSet({favoriteTag: state.favoriteTag}).catch(() => toast('标签筛选保存失败'));
+  if (state.source === 'favorites') {
+    state.deck = null;
+    loadWallpaper();
+  }
+});
 wallpaperPrev.addEventListener('click', () => stepWallpaper(-1));
 wallpaperNext.addEventListener('click', () => stepWallpaper(1));
 
@@ -1664,6 +1866,7 @@ document.addEventListener('click', () => {
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
     if (!opacityPanel.hidden) setOpacityPanel(false);
+    if (!favoritesModal.hidden) closeFavorites();
     exitImmersive();
   }
 });

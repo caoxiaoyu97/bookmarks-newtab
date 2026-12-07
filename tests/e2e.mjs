@@ -547,6 +547,25 @@ try {
   assert.match(favoriteCss, /^url\("blob:/);
   step('收藏当前背景并在收藏图源里持久化');
 
+  await second.click('#opacityBtn');
+  await second.click('#manageFavoritesBtn');
+  await second.waitForFunction(() => document.getElementById('favoritesModal').hidden === false);
+  await second.waitForFunction(() => document.querySelectorAll('.favorite-card').length === 1);
+  await second.fill('.favorite-card input[data-role="tags"]', '风景, 测试');
+  await second.evaluate(() => document.querySelector('.favorite-card input[data-role="tags"]').dispatchEvent(new Event('change', {bubbles: true})));
+  await second.waitForFunction(() => document.querySelectorAll('.favorite-chip').length === 2);
+  const tagLabels = await second.evaluate(() => [...document.querySelectorAll('.favorite-tag')].map(node => node.textContent));
+  assert.ok(tagLabels.includes('风景') && tagLabels.includes('测试'));
+  await second.click('.favorite-tag[data-tag="风景"]');
+  await second.waitForFunction(() => document.querySelectorAll('.favorite-card').length === 1);
+  await second.click('#favoritesClose');
+  await second.waitForFunction(() => document.getElementById('favoritesModal').hidden === true);
+  await second.reload();
+  await ready(second);
+  await second.click('#opacityBtn');
+  await second.waitForFunction(() => [...document.querySelectorAll('#favoriteTagSelect option')].map(option => option.value).includes('风景'));
+  step('收藏管理：打标签与按标签筛选');
+
   const createdGroup = await second.evaluate(async base => {
     const call = (fn, ...args) => new Promise((resolve, reject) => {
       fn(...args, result => {
