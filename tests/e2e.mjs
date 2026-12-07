@@ -523,6 +523,21 @@ try {
     }));
   }
 
+  const makeJpeg = (width, height, color) => second.evaluate(({w, h, fill}) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const context = canvas.getContext('2d');
+    const gradient = context.createLinearGradient(0, 0, w, h);
+    gradient.addColorStop(0, fill);
+    gradient.addColorStop(1, '#ffffff');
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, w, h);
+    return canvas.toDataURL('image/jpeg', 0.7).split(',')[1];
+  }, {w: width, h: height, fill: color}).then(data => Buffer.from(data, 'base64'));
+  const bigJpeg = await makeJpeg(1920, 1080, '#2266cc');
+  const smallJpeg = await makeJpeg(800, 800, '#333333');
+
   await second.route('https://qianqian.163.com/recommend/default/hot*', route => {
     const page = Number(new URL(route.request().url()).searchParams.get('page') || 1);
     const names = page === 1 ? ['q1', 'q2'] : ['q3', 'q4'];
@@ -531,11 +546,16 @@ try {
       .join('') + '</body></html>';
     return route.fulfill({status: 200, contentType: 'text/html', body: html});
   });
-  for (const name of ['q1', 'q2', 'q3', 'q4']) {
+  await second.route('https://duoduowallpaper.fp.ps.netease.com/file/q1', route => route.fulfill({
+    status: 200,
+    contentType: 'image/jpeg',
+    body: smallJpeg
+  }));
+  for (const name of ['q2', 'q3', 'q4']) {
     await second.route('https://duoduowallpaper.fp.ps.netease.com/file/' + name, route => route.fulfill({
       status: 200,
       contentType: 'image/jpeg',
-      path: path.join(root, 'docs/preview.jpg')
+      body: bigJpeg
     }));
   }
   await second.click('#wallpaperBtn');
@@ -603,6 +623,7 @@ try {
   await second.click('.source-btn[data-source="qianqian"]');
   await second.waitForFunction(() => (document.documentElement.dataset.wallpaperSrc || '').startsWith('https://duoduowallpaper.fp.ps.netease.com/'), null, {timeout: 15000});
   const qqFirst = await second.evaluate(() => document.documentElement.dataset.wallpaperSrc);
+  assert.match(qqFirst, /\/q2$/);
   await second.click('#wallpaperNext');
   await second.waitForFunction(previous => document.documentElement.dataset.wallpaperSrc !== previous, qqFirst, {timeout: 8000});
   step('切换千千壁纸图源并翻页');

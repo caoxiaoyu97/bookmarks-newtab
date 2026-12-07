@@ -63,6 +63,8 @@ const WALLHAVEN_SEARCH =
   'https://wallhaven.cc/api/v1/search?sorting=random&purity=100&categories=111&ratios=16x9&atleast=2560x1440';
 const QIANQIAN_LIST = 'https://qianqian.163.com/recommend/default/hot';
 const QIANQIAN_IMAGE_PATTERN = /https:\/\/duoduowallpaper\.fp\.ps\.netease\.com\/file\/[A-Za-z0-9]+/g;
+const QIANQIAN_MIN_WIDTH = 1600;
+const QIANQIAN_MIN_RATIO = 1.5;
 const WALLPAPER_SOURCES = ['bing', 'wallhaven', 'qianqian', 'favorites'];
 const UNTAGGED_TAG = '__untagged__';
 const MONTH_CACHE_MS = 6 * 60 * 60 * 1000;
@@ -1544,6 +1546,19 @@ async function fetchQianqianPage(page) {
   return {urls, page};
 }
 
+async function isBigEnoughWallpaper(url) {
+  const image = new Image();
+  image.src = url;
+  try {
+    await image.decode();
+  } catch {
+    return false;
+  }
+  if (!image.naturalWidth || !image.naturalHeight) return false;
+  return image.naturalWidth >= QIANQIAN_MIN_WIDTH
+    && image.naturalWidth / image.naturalHeight >= QIANQIAN_MIN_RATIO;
+}
+
 async function findQianqianDeck(deck, seen) {
   let page = deck?.source === 'qianqian' ? deck.page || 0 : 0;
   for (let attempt = 0; attempt < 6; attempt += 1) {
@@ -1565,18 +1580,46 @@ async function findQianqianDeck(deck, seen) {
 }
 
 async function loadQianqian(deck, seen) {
-  const found = await findQianqianDeck(deck, seen);
-  if (found) {
-    const index = await pickCachedIndex(found.urls, found.index);
+  const rejected = [];
+  let picked = null;
+  let cursor = deck;
+  for (let attempt = 0; attempt < 4 && !picked; attempt += 1) {
+    const found = await findQianqianDeck(cursor, seen);
+    if (!found) break;
+    for (let index = found.index; index < found.urls.length; index += 1) {
+      const url = found.urls[index];
+      if (seen.has(wallpaperKey(url))) continue;
+      if (await isBigEnoughWallpaper(url)) {
+        picked = {urls: found.urls, index, page: found.page};
+        break;
+      }
+      seen.add(wallpaperKey(url));
+      rejected.push(wallpaperKey(url));
+    }
+    cursor = {source: 'qianqian', page: found.page};
+  }
+
+  if (rejected.length) {
+    try {
+      const stored = await storageGet({seenWallpapers: []});
+      const keys = Array.isArray(stored.seenWallpapers) ? stored.seenWallpapers : [];
+      await storageSet({seenWallpapers: [...new Set([...keys, ...rejected])].slice(-500)});
+    } catch {
+      // Rejected candidates are re-checked on the next page load.
+    }
+  }
+
+  if (picked) {
+    const index = await pickCachedIndex(picked.urls, picked.index);
     const nextDeck = {
       at: Date.now(),
       source: 'qianqian',
       month: '',
       seed: '',
-      page: found.page,
-      urls: found.urls,
+      page: picked.page,
+      urls: picked.urls,
       index,
-      currentUrl: found.urls[index]
+      currentUrl: picked.urls[index]
     };
     state.deck = nextDeck;
     await showWallpaper(nextDeck);
