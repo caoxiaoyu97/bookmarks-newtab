@@ -819,13 +819,24 @@ async function renderFavorites() {
     wrapper.className = 'favorite-card';
     wrapper.dataset.url = card.url;
     wrapper.dataset.tags = card.tags.join(',');
+    wrapper.dataset.kind = card.kind;
 
-    const image = document.createElement('img');
     const preview = URL.createObjectURL(card.blob);
     favoritePreviewUrls.push(preview);
-    image.src = preview;
-    image.alt = '收藏的背景';
-    image.loading = 'lazy';
+    let media;
+    if (card.kind === 'video') {
+      media = document.createElement('video');
+      media.muted = true;
+      media.loop = true;
+      media.playsInline = true;
+      media.preload = 'metadata';
+      media.className = 'favorite-card-video';
+    } else {
+      media = document.createElement('img');
+      media.alt = '收藏的背景';
+      media.loading = 'lazy';
+    }
+    media.src = preview;
 
     const chips = document.createElement('div');
     chips.className = 'favorite-card-tags';
@@ -869,7 +880,7 @@ async function renderFavorites() {
     deleteButton.textContent = '删除';
     actions.append(useButton, deleteButton);
 
-    wrapper.append(image, chips, suggest, input, actions);
+    wrapper.append(media, chips, suggest, input, actions);
     favoritesGrid.append(wrapper);
   }
 
@@ -1238,7 +1249,12 @@ function parseTags(value) {
 async function writeFavoriteTags(url, tags) {
   const record = await readFavorite(url);
   if (!record?.blob) return;
-  await writeFavorite(url, {blob: record.blob, at: Number(record.at) || 0, tags});
+  await writeFavorite(url, {
+    blob: record.blob,
+    at: Number(record.at) || 0,
+    tags,
+    kind: record.kind === 'video' ? 'video' : 'image'
+  });
 }
 
 async function loadFavoriteCards() {
@@ -1247,7 +1263,13 @@ async function loadFavoriteCards() {
   for (const entry of entries) {
     const record = await readFavorite(entry.key);
     if (!record?.blob) continue;
-    cards.push({url: entry.key, at: entry.at, tags: favoriteTags(record), blob: record.blob});
+    cards.push({
+      url: entry.key,
+      at: entry.at,
+      tags: favoriteTags(record),
+      blob: record.blob,
+      kind: record.kind === 'video' ? 'video' : 'image'
+    });
   }
   return cards;
 }
@@ -1405,7 +1427,7 @@ async function showWallpaper(deck) {
   const kind = deck.kinds?.[url] === 'video' ? 'video' : 'image';
   state.wallpaperKind = kind;
   state.wallpaperSourceUrl = url;
-  state.wallpaperUrl = kind === 'video' ? url : await displayWallpaperUrl(url);
+  state.wallpaperUrl = await displayWallpaperUrl(url);
   applyWallpaper();
   watchWallpaperImage();
   refreshFavoriteState();
@@ -1414,7 +1436,7 @@ async function showWallpaper(deck) {
 async function applyStoredWallpaper(url, kind = 'image') {
   state.wallpaperKind = kind;
   state.wallpaperSourceUrl = url;
-  state.wallpaperUrl = kind === 'video' ? url : await displayWallpaperUrl(url);
+  state.wallpaperUrl = await displayWallpaperUrl(url);
   applyWallpaper();
   refreshFavoriteState();
 }
@@ -1439,10 +1461,6 @@ async function toggleFavorite() {
     toast('先打开背景图再收藏');
     return;
   }
-  if (state.wallpaperKind === 'video') {
-    toast('动态壁纸暂不支持收藏');
-    return;
-  }
   try {
     const existing = await readFavorite(url);
     if (existing) {
@@ -1458,7 +1476,7 @@ async function toggleFavorite() {
         toast('收藏失败，图片还没下载完');
         return;
       }
-      await writeFavorite(url, {blob, at: Date.now()});
+      await writeFavorite(url, {blob, at: Date.now(), kind: state.wallpaperKind});
       toast('已收藏，可在设置里切到「收藏」图源');
     }
     await refreshFavoriteState();
@@ -1680,6 +1698,11 @@ async function loadFavorites(deck) {
     return;
   }
   const urls = entries.map(entry => entry.key);
+  const kinds = {};
+  for (const entry of entries) {
+    const record = await readFavorite(entry.key);
+    if (record?.kind === 'video') kinds[entry.key] = 'video';
+  }
   let index = 0;
   if (deck?.source === 'favorites' && deck.currentUrl) {
     const previous = urls.indexOf(deck.currentUrl);
@@ -1691,6 +1714,7 @@ async function loadFavorites(deck) {
     month: '',
     seed: '',
     page: 0,
+    kinds,
     urls,
     index,
     currentUrl: urls[index]
@@ -2045,7 +2069,7 @@ favoritesGrid.addEventListener('click', event => {
       .catch(() => toast('删除失败'));
     return;
   }
-  applyStoredWallpaper(url)
+  applyStoredWallpaper(url, event.target.closest('.favorite-card')?.dataset.kind === 'video' ? 'video' : 'image')
     .then(() => {
       state.deck = {at: Date.now(), source: 'favorites', month: '', seed: '', page: 0, urls: [url], index: 0, currentUrl: url};
       closeFavorites();

@@ -670,12 +670,14 @@ body[data-ready='true'] .app {
   background: var(--card);
 }
 
-.favorite-card img {
+.favorite-card img,
+.favorite-card .favorite-card-video {
   width: 100%;
   aspect-ratio: 16 / 9;
   object-fit: cover;
   border-radius: 8px;
   display: block;
+  background: #000;
 }
 
 .favorite-card-tags {

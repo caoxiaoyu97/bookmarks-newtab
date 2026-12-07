@@ -645,6 +645,15 @@ try {
   assert.ok(/\/q[24]$/.test(qqVideoSrc));
   step('千千静态原图与动态视频');
 
+  await second.click('#favoriteBtn');
+  await second.waitForFunction(() => document.getElementById('favoriteBtn').dataset.active === 'true', null, {timeout: 10000});
+  await second.click('#opacityBtn');
+  await second.click('.source-btn[data-source="favorites"]');
+  await second.waitForFunction(() => document.documentElement.dataset.wallpaperVideo === 'true', null, {timeout: 15000});
+  const favoriteVideoSrc = await second.evaluate(() => document.getElementById('wallpaperVideo').getAttribute('src'));
+  assert.match(favoriteVideoSrc, /^blob:/);
+  step('动态壁纸可收藏并播放');
+
   const createdGroup = await second.evaluate(async base => {
     const call = (fn, ...args) => new Promise((resolve, reject) => {
       fn(...args, result => {
