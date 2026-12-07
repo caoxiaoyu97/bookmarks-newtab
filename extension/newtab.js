@@ -938,6 +938,14 @@ async function hasBingPermission() {
   }
 }
 
+async function hasWallhavenPermission() {
+  try {
+    return await chrome.permissions.contains({origins: ['https://wallhaven.cc/*']});
+  } catch {
+    return false;
+  }
+}
+
 async function fetchBingWallpapers() {
   const results = await Promise.allSettled([0, 8].map(async offset => {
     const response = await fetch(BING_WALLPAPER_BASE + '&idx=' + offset, {
@@ -1507,7 +1515,12 @@ async function loadWallhaven(deck, seen) {
     await applyStoredWallpaper(deck.currentUrl);
     return;
   }
-  toast('Wallhaven 图片获取失败，请检查网络后重试');
+
+  state.wallpaperSourceUrl = '';
+  state.wallpaperUrl = '';
+  applyWallpaper();
+  const allowed = await hasWallhavenPermission();
+  toast(allowed ? 'Wallhaven 图片获取失败，请检查网络' : '请在扩展管理页重新加载扩展，以启用 Wallhaven 权限');
 }
 
 async function loadFavorites(deck) {
@@ -1573,6 +1586,8 @@ async function loadWallpaperUnlocked() {
   } catch {
     deck = null;
   }
+
+  if (deck && deck.source !== state.source) deck = null;
 
   if (state.source === 'favorites') {
     await loadFavorites(deck);
@@ -1658,6 +1673,7 @@ async function stepWallpaper(delta) {
   } catch {
     deck = null;
   }
+  if (deck && deck.source !== state.source) deck = null;
   if (!deck) {
     await loadWallpaper();
     return;
@@ -1815,6 +1831,9 @@ async function bootstrap() {
     renderGroups();
     document.body.dataset.ready = 'true';
     if (state.wallpaper === 'random') loadWallpaper();
+    if (state.source === 'wallhaven' && !(await hasWallhavenPermission())) {
+      toast('Wallhaven 需要重新加载扩展后才能使用');
+    }
   } catch (error) {
     document.body.dataset.ready = 'true';
     showError(error);
