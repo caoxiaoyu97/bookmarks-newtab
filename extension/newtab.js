@@ -93,6 +93,7 @@ const state = {
   wallpaper: 'none',
   source: 'bing',
   wallpaperKind: 'image',
+  historyIndex: -1,
   favoriteTag: '',
   favoriteFilter: '',
   wallpaperUrl: '',
@@ -1431,6 +1432,24 @@ async function showWallpaper(deck) {
   applyWallpaper();
   watchWallpaperImage();
   refreshFavoriteState();
+  rememberWallpaper(url, kind);
+}
+
+async function rememberWallpaper(url, kind) {
+  try {
+    const stored = await storageGet({wallpaperHistory: []});
+    const history = Array.isArray(stored.wallpaperHistory)
+      ? stored.wallpaperHistory.filter(item => item && typeof item.url === 'string')
+      : [];
+    if (!history.length || history[history.length - 1].url !== url) {
+      history.push({url, kind});
+    }
+    const trimmed = history.slice(-20);
+    await storageSet({wallpaperHistory: trimmed});
+    state.historyIndex = trimmed.length - 1;
+  } catch {
+    state.historyIndex = -1;
+  }
 }
 
 async function applyStoredWallpaper(url, kind = 'image') {
@@ -1819,6 +1838,23 @@ async function loadWallpaperUnlocked() {
     : '背景加载失败：请在扩展管理页重新加载扩展，并允许访问 Bing');
 }
 
+async function moveWallpaperHistory(delta) {
+  if (state.historyIndex < 0) return false;
+  try {
+    const stored = await storageGet({wallpaperHistory: []});
+    const history = Array.isArray(stored.wallpaperHistory) ? stored.wallpaperHistory : [];
+    const target = state.historyIndex + delta;
+    if (target < 0 || target >= history.length) return false;
+    const item = history[target];
+    if (!item?.url) return false;
+    state.historyIndex = target;
+    await applyStoredWallpaper(item.url, item.kind === 'video' ? 'video' : 'image');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function stepWallpaper(delta) {
   if (state.wallpaper !== 'random') return;
   let deck = null;
@@ -1826,7 +1862,7 @@ async function stepWallpaper(delta) {
   let seen = new Set();
   try {
     const stored = await storageGet({wallpaperState: null, wallpaperMonths: {}, seenWallpapers: []});
-    deck = normalizeWallpaperState(stored.wallpaperState);
+    deck = state.deck ? {...state.deck} : normalizeWallpaperState(stored.wallpaperState);
     months = normalizeWallpaperMonths(stored.wallpaperMonths);
     seen = new Set(Array.isArray(stored.seenWallpapers) ? stored.seenWallpapers : []);
   } catch {
@@ -1837,6 +1873,8 @@ async function stepWallpaper(delta) {
     await loadWallpaper();
     return;
   }
+
+  if (await moveWallpaperHistory(delta)) return;
 
   if (deck.source === 'favorites') {
     if (delta < 0 && deck.index === 0) {

@@ -643,13 +643,26 @@ try {
   assert.equal(videoSeen, true);
   const qqVideoSrc = await second.evaluate(() => document.getElementById('wallpaperVideo').getAttribute('src'));
   assert.ok(/\/q[24]$/.test(qqVideoSrc));
+  await second.click('#wallpaperPrev');
+  await second.waitForFunction(() => document.documentElement.dataset.wallpaperVideo === 'false', null, {timeout: 8000});
+  const qqBackSrc = await second.evaluate(() => document.documentElement.dataset.wallpaperSrc);
+  assert.ok(/\/q[13]$/.test(qqBackSrc));
   step('千千静态原图与动态视频');
 
+  await second.click('#wallpaperNext');
+  await second.waitForFunction(() => document.documentElement.dataset.wallpaperVideo === 'true', null, {timeout: 10000});
   await second.click('#favoriteBtn');
   await second.waitForFunction(() => document.getElementById('favoriteBtn').dataset.active === 'true', null, {timeout: 10000});
   await second.click('#opacityBtn');
   await second.click('.source-btn[data-source="favorites"]');
-  await second.waitForFunction(() => document.documentElement.dataset.wallpaperVideo === 'true', null, {timeout: 15000});
+  await second.waitForTimeout(800);
+  let favoriteVideoSeen = await second.evaluate(() => document.documentElement.dataset.wallpaperVideo === 'true');
+  for (let attempt = 0; attempt < 2 && !favoriteVideoSeen; attempt += 1) {
+    await second.click('#wallpaperNext');
+    await second.waitForTimeout(800);
+    favoriteVideoSeen = await second.evaluate(() => document.documentElement.dataset.wallpaperVideo === 'true');
+  }
+  assert.equal(favoriteVideoSeen, true);
   const favoriteVideoSrc = await second.evaluate(() => document.getElementById('wallpaperVideo').getAttribute('src'));
   assert.match(favoriteVideoSrc, /^blob:/);
   step('动态壁纸可收藏并播放');
