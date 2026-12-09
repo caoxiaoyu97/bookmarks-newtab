@@ -93,7 +93,7 @@ const state = {
   wallpaper: 'none',
   source: 'bing',
   wallpaperKind: 'image',
-  historyIndex: -1,
+  cursorSeq: 0,
   favoriteTag: '',
   favoriteFilter: '',
   wallpaperUrl: '',
@@ -764,6 +764,7 @@ async function setWallpaperSource(source) {
     state.deck = null;
     state.wallpaperUrl = '';
     applyWallpaper();
+    await clearWallpaperCache();
     loadWallpaper();
   }
 }
@@ -1314,6 +1315,14 @@ async function listCachedEntries() {
   }
 }
 
+async function clearWallpaperCache() {
+  try {
+    await runImageCache('readwrite', store => store.clear());
+  } catch {
+    // The next warm pass trims whatever is left.
+  }
+}
+
 async function displayWallpaperUrl(remoteUrl) {
   const prepared = wallpaperObjectUrls.get(remoteUrl);
   if (prepared) return prepared;
@@ -1437,18 +1446,23 @@ async function showWallpaper(deck) {
 
 async function rememberWallpaper(url, kind) {
   try {
-    const stored = await storageGet({wallpaperHistory: []});
+    const stored = await storageGet({wallpaperHistory: [], wallpaperSeq: 0});
     const history = Array.isArray(stored.wallpaperHistory)
       ? stored.wallpaperHistory.filter(item => item && typeof item.url === 'string')
       : [];
-    if (!history.length || history[history.length - 1].url !== url) {
-      history.push({url, kind});
+    const last = history[history.length - 1];
+    let seq = Number(stored.wallpaperSeq) || 0;
+    if (last && last.url === url) {
+      state.cursorSeq = Number(last.seq) || seq;
+      return;
     }
+    seq += 1;
+    history.push({seq, url, kind});
     const trimmed = history.slice(-20);
-    await storageSet({wallpaperHistory: trimmed});
-    state.historyIndex = trimmed.length - 1;
+    await storageSet({wallpaperHistory: trimmed, wallpaperSeq: seq});
+    state.cursorSeq = seq;
   } catch {
-    state.historyIndex = -1;
+    state.cursorSeq = 0;
   }
 }
 
@@ -1839,16 +1853,24 @@ async function loadWallpaperUnlocked() {
 }
 
 async function moveWallpaperHistory(delta) {
-  if (state.historyIndex < 0) return false;
+  if (!state.cursorSeq) return false;
   try {
     const stored = await storageGet({wallpaperHistory: []});
     const history = Array.isArray(stored.wallpaperHistory) ? stored.wallpaperHistory : [];
-    const target = state.historyIndex + delta;
-    if (target < 0 || target >= history.length) return false;
-    const item = history[target];
-    if (!item?.url) return false;
-    state.historyIndex = target;
-    await applyStoredWallpaper(item.url, item.kind === 'video' ? 'video' : 'image');
+    let target = null;
+    if (delta < 0) {
+      for (let index = history.length - 1; index >= 0; index -= 1) {
+        if (Number(history[index].seq) < state.cursorSeq) {
+          target = history[index];
+          break;
+        }
+      }
+    } else {
+      target = history.find(item => Number(item.seq) > state.cursorSeq) || null;
+    }
+    if (!target?.url) return false;
+    state.cursorSeq = Number(target.seq) || state.cursorSeq;
+    await applyStoredWallpaper(target.url, target.kind === 'video' ? 'video' : 'image');
     return true;
   } catch {
     return false;
