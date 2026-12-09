@@ -1943,17 +1943,22 @@ async function ensureQueuePending(source) {
 
 function prefetchPendingItems(source) {
   readQueue()
-    .then(queue => {
+    .then(async queue => {
       const items = queue.pending[source].slice(0, 2);
-      return Promise.all(items.map(async item => {
-        if (item.kind === 'video') return;
+      let videoPrefetched = false;
+      for (const item of items) {
+        if (item.kind === 'video') {
+          if (videoPrefetched) continue;
+          videoPrefetched = true;
+        }
         try {
           const cached = await readCachedImage(item.url);
           if (!cached) await downloadWallpaperImage(item.url);
         } catch {
           // Next page load retries.
         }
-      }));
+      }
+      await trimCachedWallpapers('');
     })
     .catch(() => {});
 }
@@ -1996,11 +2001,26 @@ async function cacheVideoWallpaper(url) {
 
 async function trimCachedWallpapers(keepUrl) {
   try {
+    const queue = await readQueue();
+    const keep = new Set();
+    if (keepUrl) keep.add(keepUrl);
+    let videoKept = 0;
+    for (let index = queue.displayed.length - 1; index >= 0; index -= 1) {
+      const item = queue.displayed[index];
+      if (item.kind === 'video') {
+        if (videoKept >= 3) continue;
+        videoKept += 1;
+      }
+      keep.add(item.url);
+    }
+    for (const source of WALLPAPER_SOURCES) {
+      for (const item of queue.pending[source]) keep.add(item.url);
+    }
     const entries = await listCachedEntries();
-    if (entries.length <= 6) return;
-    let excess = entries.length - 6;
+    if (entries.length <= 40) return;
+    let excess = entries.length - 40;
     const removable = entries
-      .filter(entry => entry.key !== keepUrl)
+      .filter(entry => !keep.has(entry.key))
       .sort((first, second) => first.at - second.at);
     for (const entry of removable) {
       if (excess <= 0) return;
