@@ -1980,6 +1980,36 @@ async function displayQueueItem(entry) {
   applyWallpaper();
   watchWallpaperImage();
   refreshFavoriteState();
+  if (entry.kind === 'video') cacheVideoWallpaper(entry.url);
+}
+
+async function cacheVideoWallpaper(url) {
+  try {
+    const cached = await readCachedImage(url);
+    if (cached) return;
+    await downloadWallpaperImage(url);
+    await trimCachedWallpapers(url);
+  } catch {
+    // Streaming still works without a cached copy.
+  }
+}
+
+async function trimCachedWallpapers(keepUrl) {
+  try {
+    const entries = await listCachedEntries();
+    if (entries.length <= 6) return;
+    let excess = entries.length - 6;
+    const removable = entries
+      .filter(entry => entry.key !== keepUrl)
+      .sort((first, second) => first.at - second.at);
+    for (const entry of removable) {
+      if (excess <= 0) return;
+      await deleteCachedImage(entry.key);
+      excess -= 1;
+    }
+  } catch {
+    // Leave the cache as-is.
+  }
 }
 
 async function loadWallpaperUnlocked() {
