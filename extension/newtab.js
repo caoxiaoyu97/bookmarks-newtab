@@ -760,11 +760,15 @@ async function setWallpaperSource(source) {
     toast('图源设置保存失败');
     return;
   }
+  await withWallpaperLock(async () => {
+    const queue = await readQueue();
+    queue.source = next;
+    await saveQueue(queue);
+  });
   if (state.wallpaper === 'random') {
     state.deck = null;
     state.wallpaperUrl = '';
     applyWallpaper();
-    await clearWallpaperCache();
     loadWallpaper();
   }
 }
@@ -1444,25 +1448,6 @@ async function showWallpaper(deck) {
   rememberWallpaper(url, kind);
 }
 
-async function rememberWallpaper(url, kind) {
-  try {
-    const stored = await storageGet({wallpaperHistory: [], wallpaperSeq: 0});
-    const history = normalizeWallpaperHistory(stored.wallpaperHistory);
-    const last = history[history.length - 1];
-    if (last && last.url === url) {
-      state.cursorSeq = last.seq;
-      return;
-    }
-    const seq = Math.max(Date.now(), (last?.seq || 0) + 1, Number(stored.wallpaperSeq) || 0);
-    history.push({seq, url, kind});
-    const trimmed = history.slice(-20);
-    await storageSet({wallpaperHistory: trimmed, wallpaperSeq: seq});
-    state.cursorSeq = seq;
-  } catch {
-    state.cursorSeq = 0;
-  }
-}
-
 async function applyStoredWallpaper(url, kind = 'image') {
   state.wallpaperKind = kind;
   state.wallpaperSourceUrl = url;
@@ -1541,7 +1526,7 @@ async function withWallpaperLock(task) {
 
 async function loadWallpaper() {
   if (state.wallpaper !== 'random') return;
-  await withWallpaperLock(loadWallpaperUnlocked);
+  await loadWallpaperUnlocked();
 }
 
 async function fetchWallhavenPage(seed, page) {
@@ -1753,243 +1738,299 @@ async function loadFavorites(deck) {
   await showWallpaper(nextDeck);
 }
 
+const QUEUE_KEY = 'wallpaperQueue';
+const QUEUE_DISPLAY_LIMIT = 20;
+const QUEUE_PENDING_TARGET = 3;
+const QUEUE_PENDING_LIMIT = 12;
+
+async function readQueue() {
+  const stored = await storageGet({wallpaperQueue: null});
+  const raw = stored.wallpaperQueue || {};
+  const queue = {
+    seq: Number(raw.seq) || 0,
+    source: WALLPAPER_SOURCES.includes(raw.source) ? raw.source : 'bing',
+    favoriteTag: typeof raw.favoriteTag === 'string' ? raw.favoriteTag : '',
+    displayed: [],
+    pending: {},
+    cursors: {},
+    fetching: {}
+  };
+  const used = new Set();
+  for (const item of Array.isArray(raw.displayed) ? raw.displayed : []) {
+    if (!item || typeof item.url !== 'string' || used.has(item.url)) continue;
+    used.add(item.url);
+    queue.displayed.push({seq: Number(item.seq) || 0, url: item.url, kind: item.kind === 'video' ? 'video' : 'image'});
+  }
+  queue.displayed.sort((first, second) => first.seq - second.seq);
+  queue.displayed = queue.displayed.slice(-QUEUE_DISPLAY_LIMIT);
+  for (const source of WALLPAPER_SOURCES) {
+    const list = Array.isArray(raw.pending && raw.pending[source]) ? raw.pending[source] : [];
+    queue.pending[source] = list
+      .filter(item => item && typeof item.url === 'string')
+      .map(item => ({url: item.url, kind: item.kind === 'video' ? 'video' : 'image'}))
+      .slice(0, QUEUE_PENDING_LIMIT);
+    const cursor = raw.cursors && raw.cursors[source];
+    queue.cursors[source] = cursor && typeof cursor === 'object' ? cursor : {};
+    queue.fetching[source] = Number(raw.fetching && raw.fetching[source]) || 0;
+  }
+  return queue;
+}
+
+function saveQueue(queue) {
+  return storageSet({[QUEUE_KEY]: queue});
+}
+
+async function loadSeenKeys() {
+  const stored = await storageGet({seenWallpapers: []});
+  return new Set(Array.isArray(stored.seenWallpapers) ? stored.seenWallpapers : []);
+}
+
+async function markSeenUrls(urls) {
+  if (!urls.length) return;
+  const stored = await storageGet({seenWallpapers: []});
+  const current = Array.isArray(stored.seenWallpapers) ? stored.seenWallpapers : [];
+  const merged = [...new Set([...current, ...urls])].slice(-500);
+  await storageSet({seenWallpapers: merged});
+}
+
+function batchFrom(urls, kinds, start) {
+  const items = [];
+  const end = Math.min(urls.length, start + 8);
+  for (let index = start; index < end; index += 1) {
+    const url = urls[index];
+    if (!url) continue;
+    items.push({url, kind: kinds && kinds[url] === 'video' ? 'video' : 'image'});
+  }
+  return items;
+}
+
+function enqueueBatch(queue, source, batch) {
+  const list = queue.pending[source];
+  const known = new Set(list.map(item => item.url));
+  for (const item of batch.items) {
+    if (known.has(item.url)) continue;
+    known.add(item.url);
+    list.push(item);
+  }
+  queue.pending[source] = list.slice(0, QUEUE_PENDING_LIMIT);
+  if (batch.cursor) queue.cursors[source] = batch.cursor;
+}
+
+async function popPending(queue, source) {
+  const list = queue.pending[source];
+  while (list.length) {
+    const item = list.shift();
+    queue.seq = Math.max(Date.now(), queue.seq + 1);
+    const entry = {seq: queue.seq, url: item.url, kind: item.kind};
+    queue.displayed.push(entry);
+    if (queue.displayed.length > QUEUE_DISPLAY_LIMIT) {
+      queue.displayed = queue.displayed.slice(-QUEUE_DISPLAY_LIMIT);
+    }
+    await saveQueue(queue);
+    return entry;
+  }
+  return null;
+}
+
+async function fetchQueueBatch(source) {
+  try {
+    if (source === 'favorites') {
+      const entries = await listFavoriteEntries();
+      const items = [];
+      for (const entry of entries) {
+        const record = await readFavorite(entry.key);
+        if (!record || !record.blob) continue;
+        const tags = favoriteTags(record);
+        if (state.favoriteTag === UNTAGGED_TAG) {
+          if (tags.length) continue;
+        } else if (state.favoriteTag && !tags.includes(state.favoriteTag)) {
+          continue;
+        }
+        items.push({url: entry.key, kind: record.kind === 'video' ? 'video' : 'image'});
+      }
+      return {items, cursor: {}};
+    }
+    const seen = await loadSeenKeys();
+    const queue = await readQueue();
+    if (source === 'wallhaven') {
+      const cursor = queue.cursors.wallhaven || {};
+      const found = await findWallhavenDeck(
+        {source: 'wallhaven', seed: cursor.seed || '', page: Number(cursor.page) || 0},
+        seen
+      );
+      if (!found) return null;
+      return {
+        items: batchFrom(found.urls, {}, found.index),
+        cursor: {seed: found.seed, page: found.page}
+      };
+    }
+    if (source === 'qianqian') {
+      const cursor = queue.cursors.qianqian || {};
+      const found = await findQianqianDeck(
+        {source: 'qianqian', page: Number(cursor.page) || 0},
+        seen
+      );
+      if (!found) return null;
+      return {
+        items: batchFrom(found.urls, found.kinds, found.index),
+        cursor: {page: found.page}
+      };
+    }
+    const stored = await storageGet({wallpaperMonths: {}});
+    const months = normalizeWallpaperMonths(stored.wallpaperMonths);
+    const search = archiveImageFailed ? {found: null, hasData: false} : await findNewestUnseen(months, seen);
+    if (search.found) {
+      const cursor = queue.cursors.bing || {};
+      return {
+        items: batchFrom(search.found.urls, {}, search.found.index),
+        cursor: {month: search.found.month || cursor.month || ''}
+      };
+    }
+    if (search.hasData) return null;
+    const official = await fetchBingWallpapers();
+    if (!official.length) return null;
+    return {items: official.map(url => ({url, kind: 'image'})), cursor: {}};
+  } catch {
+    return null;
+  }
+}
+
+async function takeQueueItem() {
+  const source = state.source;
+  const popped = await withWallpaperLock(async () => {
+    const queue = await readQueue();
+    const entry = await popPending(queue, source);
+    if (!entry) return null;
+    await markSeenUrls([wallpaperKey(entry.url)]);
+    return entry;
+  });
+  if (popped) {
+    prefetchPendingItems(source);
+    return popped;
+  }
+  const batch = await fetchQueueBatch(source);
+  if (!batch || !batch.items.length) return null;
+  return withWallpaperLock(async () => {
+    const queue = await readQueue();
+    enqueueBatch(queue, source, batch);
+    await saveQueue(queue);
+    const entry = await popPending(queue, source);
+    if (!entry) return null;
+    await markSeenUrls([wallpaperKey(entry.url)]);
+    return entry;
+  });
+}
+
+async function ensureQueuePending(source) {
+  const queue = await readQueue();
+  if (queue.pending[source].length >= QUEUE_PENDING_TARGET) return;
+  if (Date.now() - queue.fetching[source] < 30000) return;
+  await withWallpaperLock(async () => {
+    const locked = await readQueue();
+    if (locked.pending[source].length >= QUEUE_PENDING_TARGET) return;
+    locked.fetching[source] = Date.now();
+    await saveQueue(locked);
+  });
+  const batch = await fetchQueueBatch(source);
+  if (!batch || !batch.items.length) return;
+  await withWallpaperLock(async () => {
+    const locked = await readQueue();
+    enqueueBatch(locked, source, batch);
+    await saveQueue(locked);
+  });
+  prefetchPendingItems(source);
+}
+
+function prefetchPendingItems(source) {
+  readQueue()
+    .then(queue => {
+      const items = queue.pending[source].slice(0, 2);
+      return Promise.all(items.map(async item => {
+        if (item.kind === 'video') return;
+        try {
+          const cached = await readCachedImage(item.url);
+          if (!cached) await downloadWallpaperImage(item.url);
+        } catch {
+          // Next page load retries.
+        }
+      }));
+    })
+    .catch(() => {});
+}
+
+function nextDisplayedAbove(list, seq) {
+  for (const item of list) {
+    if (item.seq > seq) return item;
+  }
+  return null;
+}
+
+function lastDisplayedBelow(list, seq) {
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    if (list[index].seq < seq) return list[index];
+  }
+  return null;
+}
+
+async function displayQueueItem(entry) {
+  state.cursorSeq = entry.seq;
+  state.wallpaperKind = entry.kind;
+  state.wallpaperSourceUrl = entry.url;
+  state.wallpaperUrl = await displayWallpaperUrl(entry.url);
+  applyWallpaper();
+  watchWallpaperImage();
+  refreshFavoriteState();
+}
+
 async function loadWallpaperUnlocked() {
   if (state.wallpaper !== 'random') return;
-  let deck = null;
-  let seen = new Set();
-  let months = {};
-  try {
-    const stored = await storageGet({
-      wallpaperState: null,
-      seenWallpapers: [],
-      wallpaperMonths: {}
-    });
-    deck = state.deck ? {...state.deck} : normalizeWallpaperState(stored.wallpaperState);
-    seen = new Set(Array.isArray(stored.seenWallpapers) ? stored.seenWallpapers : []);
-    months = normalizeWallpaperMonths(stored.wallpaperMonths);
-  } catch {
-    deck = null;
-  }
-
-  if (deck && deck.source !== state.source) deck = null;
-
-  if (state.source === 'favorites') {
-    await loadFavorites(deck);
+  const item = await takeQueueItem();
+  if (item) {
+    await displayQueueItem(item);
+    ensureQueuePending(state.source).catch(() => {});
     return;
   }
-
-  if (state.source === 'wallhaven') {
-    await loadWallhaven(deck, seen);
+  if (state.wallpaperSourceUrl) {
+    await displayQueueItem({seq: state.cursorSeq, url: state.wallpaperSourceUrl, kind: state.wallpaperKind});
     return;
   }
-
-  if (state.source === 'qianqian') {
-    await loadQianqian(deck, seen);
+  const queue = await readQueue();
+  const last = queue.displayed[queue.displayed.length - 1];
+  if (last) {
+    await displayQueueItem(last);
     return;
   }
-
-  const search = archiveImageFailed ? {found: null, hasData: false} : await findNewestUnseen(months, seen);
-  if (search.found) {
-    const found = search.found;
-    const index = await pickCachedIndex(found.urls, found.index);
-    deck = {
-      at: Date.now(),
-      month: found.month,
-      urls: found.urls,
-      index,
-      currentUrl: found.urls[index]
-    };
-    await showWallpaper(deck);
-    await persistWallpaperMonths(months);
-    preloadWallpaper(deck, months);
-    state.deck = deck;
-    return;
-  }
-
-  if (search.hasData) {
-    if (deck?.currentUrl) {
-      await applyStoredWallpaper(deck.currentUrl, deck.kinds?.[deck.currentUrl] === 'video' ? 'video' : 'image');
-      state.deck = deck;
-    }
-    await persistWallpaperMonths(months);
-    return;
-  }
-
-  let official = [];
-  try {
-    official = await fetchBingWallpapers();
-  } catch {
-    official = [];
-  }
-  if (official.length) {
-    const index = official.findIndex(url => !seen.has(wallpaperKey(url)));
-    if (index >= 0) {
-      deck = {
-        at: Date.now(),
-        month: '',
-        urls: official,
-        index,
-        currentUrl: official[index]
-      };
-      await showWallpaper(deck);
-      preloadWallpaper(deck, months);
-      state.deck = deck;
-      return;
-    }
-  }
-
-  if (deck?.currentUrl) {
-    await applyStoredWallpaper(deck.currentUrl, deck.kinds?.[deck.currentUrl] === 'video' ? 'video' : 'image');
-    return;
-  }
-
-  const allowed = await hasBingPermission();
-  toast(allowed
-    ? '背景图获取失败，请检查网络'
-    : '背景加载失败：请在扩展管理页重新加载扩展，并允许访问 Bing');
-}
-
-function normalizeWallpaperHistory(value) {
-  const items = (Array.isArray(value) ? value : [])
-    .filter(item => item && typeof item.url === 'string')
-    .map(item => ({
-      seq: Number(item.seq) || 0,
-      url: item.url,
-      kind: item.kind === 'video' ? 'video' : 'image'
-    }))
-    .sort((first, second) => first.seq - second.seq);
-  const seen = new Set();
-  const history = [];
-  for (const item of items) {
-    if (seen.has(item.url)) continue;
-    seen.add(item.url);
-    history.push(item);
-  }
-  return history;
-}
-
-async function moveWallpaperHistory(delta) {
-  if (!state.cursorSeq) return false;
-  try {
-    const stored = await storageGet({wallpaperHistory: []});
-    const history = normalizeWallpaperHistory(stored.wallpaperHistory);
-    let target = null;
-    if (delta < 0) {
-      for (let index = history.length - 1; index >= 0; index -= 1) {
-        if (Number(history[index].seq) < state.cursorSeq) {
-          target = history[index];
-          break;
-        }
-      }
-    } else {
-      target = history.find(item => Number(item.seq) > state.cursorSeq) || null;
-    }
-    if (!target?.url) return false;
-    state.cursorSeq = Number(target.seq) || state.cursorSeq;
-    await applyStoredWallpaper(target.url, target.kind === 'video' ? 'video' : 'image');
-    return true;
-  } catch {
-    return false;
-  }
+  const allowed = state.source === 'wallhaven'
+    ? await hasWallhavenPermission()
+    : state.source === 'qianqian'
+      ? await hasQianqianPermission()
+      : state.source === 'bing'
+        ? await hasBingPermission()
+        : true;
+  toast(allowed ? '背景图获取失败，请检查网络' : '请在扩展管理页重新加载扩展，以启用该图源权限');
 }
 
 async function stepWallpaper(delta) {
-  await withWallpaperLock(() => stepWallpaperUnlocked(delta));
-}
-
-async function stepWallpaperUnlocked(delta) {
   if (state.wallpaper !== 'random') return;
-  let deck = null;
-  let months = {};
-  let seen = new Set();
-  try {
-    const stored = await storageGet({wallpaperState: null, wallpaperMonths: {}, seenWallpapers: []});
-    deck = state.deck ? {...state.deck} : normalizeWallpaperState(stored.wallpaperState);
-    months = normalizeWallpaperMonths(stored.wallpaperMonths);
-    seen = new Set(Array.isArray(stored.seenWallpapers) ? stored.seenWallpapers : []);
-  } catch {
-    deck = null;
-  }
-  if (deck && deck.source !== state.source) deck = null;
-  if (!deck) {
-    await loadWallpaperUnlocked();
+  const target = await withWallpaperLock(async () => {
+    const queue = await readQueue();
+    return delta < 0
+      ? lastDisplayedBelow(queue.displayed, state.cursorSeq)
+      : nextDisplayedAbove(queue.displayed, state.cursorSeq);
+  });
+  if (target) {
+    await displayQueueItem(target);
     return;
   }
-
-  if (await moveWallpaperHistory(delta)) return;
-
-  if (deck.source === 'favorites') {
-    if (delta < 0 && deck.index === 0) {
-      deck.index = deck.urls.length - 1;
-    } else if (delta > 0 && deck.index + 1 >= deck.urls.length) {
-      deck.index = 0;
-    } else {
-      deck.index += delta;
+  if (delta > 0) {
+    const item = await takeQueueItem();
+    if (item) {
+      await displayQueueItem(item);
+      ensureQueuePending(state.source).catch(() => {});
     }
-    state.deck = deck;
-    await showWallpaper(deck);
-    return;
   }
-
-  if (deck.source === 'wallhaven') {
-    if (delta > 0 && deck.index + 1 >= deck.urls.length) {
-      const next = await findWallhavenDeck(deck, seen);
-      if (next) deck = {...deck, urls: next.urls, index: next.index, seed: next.seed, page: next.page};
-    } else if (delta > 0 || deck.index > 0) {
-      deck.index += delta;
-    }
-    state.deck = deck;
-    await showWallpaper(deck);
-    preloadWallpaper(deck, {});
-    return;
-  }
-
-  if (deck.source === 'qianqian') {
-    if (delta > 0 && deck.index + 1 >= deck.urls.length) {
-      const next = await findQianqianDeck(deck, seen);
-      if (next) deck = {...deck, urls: next.urls, kinds: next.kinds, index: next.index, page: next.page};
-    } else if (delta > 0 || deck.index > 0) {
-      deck.index += delta;
-    }
-    state.deck = deck;
-    await showWallpaper(deck);
-    preloadWallpaper(deck, {});
-    return;
-  }
-
-  if (!deck.month) {
-    deck.index = (deck.index + delta + deck.urls.length) % deck.urls.length;
-  } else if (delta > 0 && deck.index + 1 >= deck.urls.length) {
-    const olderMonth = shiftMonth(deck.month, -1);
-    const older = await loadArchiveMonth(olderMonth, months);
-    if (older?.length) {
-      deck = {...deck, month: olderMonth, urls: older, index: 0};
-    } else {
-      const current = await loadArchiveMonth(currentMonthKey(), months);
-      if (current?.length) {
-        deck = {...deck, month: currentMonthKey(), urls: current, index: 0};
-      }
-    }
-  } else if (delta < 0 && deck.index === 0) {
-    const newerMonth = shiftMonth(deck.month, 1);
-    const newer = await loadArchiveMonth(newerMonth, months);
-    if (newer?.length) {
-      deck = {...deck, month: newerMonth, urls: newer, index: newer.length - 1};
-    } else {
-      const oldest = oldestCachedMonth(months, deck.month);
-      if (oldest) {
-        deck = {...deck, month: oldest, urls: months[oldest].urls, index: months[oldest].urls.length - 1};
-      }
-    }
-  } else {
-    deck.index += delta;
-  }
-
-  state.deck = deck;
-  await showWallpaper(deck);
-  await persistWallpaperMonths(months);
-  preloadWallpaper(deck, months);
 }
+
 
 async function toggleWallpaper() {
   if (state.wallpaper === 'random') {
@@ -2070,8 +2111,9 @@ async function bootstrap() {
     state.lockedId = typeof stored.lockedFolderId === 'string' ? stored.lockedFolderId : null;
     state.groups = normalizeGroups(stored.savedGroups);
     state.wallpaper = stored.wallpaperMode === 'random' ? 'random' : 'none';
-    state.source = WALLPAPER_SOURCES.includes(stored.wallpaperSource) ? stored.wallpaperSource : 'bing';
-    state.favoriteTag = typeof stored.favoriteTag === 'string' ? stored.favoriteTag : '';
+    const queue = await readQueue();
+    state.source = queue.source;
+    state.favoriteTag = queue.favoriteTag || (typeof stored.favoriteTag === 'string' ? stored.favoriteTag : '');
     applySurfaceOpacity(typeof stored.surfaceOpacity === 'number' ? stored.surfaceOpacity : 0.82);
     applySourceButtons();
     refreshFavoriteState();
@@ -2159,6 +2201,11 @@ favoritesGrid.addEventListener('click', event => {
 favoriteTagSelect.addEventListener('change', () => {
   state.favoriteTag = favoriteTagSelect.value;
   storageSet({favoriteTag: state.favoriteTag}).catch(() => toast('标签筛选保存失败'));
+  withWallpaperLock(async () => {
+    const queue = await readQueue();
+    queue.favoriteTag = state.favoriteTag;
+    await saveQueue(queue);
+  }).catch(() => {});
   if (state.source === 'favorites') {
     state.deck = null;
     loadWallpaper();

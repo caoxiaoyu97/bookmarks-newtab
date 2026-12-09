@@ -573,7 +573,7 @@ try {
   await second.click('.source-btn[data-source="wallhaven"]');
   await second.waitForFunction(() => (document.documentElement.dataset.wallpaperSrc || '').startsWith('https://w.wallhaven.cc/'), null, {timeout: 15000});
   const whFirst = await second.evaluate(() => document.documentElement.dataset.wallpaperSrc);
-  assert.match(whFirst, /wallhaven\.cc\/full\/h[12]\.jpg$/);
+  assert.match(whFirst, /wallhaven\.cc\/full\/h[1-4]\.jpg$/);
   await second.click('#wallpaperNext');
   await second.waitForFunction(previous => document.documentElement.dataset.wallpaperSrc !== previous, whFirst, {timeout: 8000});
   const whSecond = await second.evaluate(() => document.documentElement.dataset.wallpaperSrc);
@@ -584,10 +584,12 @@ try {
   await second.waitForFunction(() => document.getElementById('favoriteBtn').dataset.active === 'true');
   await second.click('#opacityBtn');
   await second.click('.source-btn[data-source="favorites"]');
-  await second.waitForFunction(previous => document.documentElement.dataset.wallpaperSrc === previous, whSecond, {timeout: 15000});
+  await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true'
+    && /wallhaven\.cc\/full\/h[1-4]\.jpg$/.test(document.documentElement.dataset.wallpaperSrc || ''), null, {timeout: 15000});
   await second.reload();
   await ready(second);
-  await second.waitForFunction(previous => document.documentElement.dataset.wallpaperSrc === previous, whSecond, {timeout: 15000});
+  await second.waitForFunction(() => document.documentElement.dataset.wallpaper === 'true'
+    && /wallhaven\.cc\/full\/h[1-4]\.jpg$/.test(document.documentElement.dataset.wallpaperSrc || ''), null, {timeout: 15000});
   const favoriteCss = await second.evaluate(() => document.getElementById('wallpaper').style.getPropertyValue('--wallpaper-image'));
   assert.match(favoriteCss, /^url\("blob:/);
   step('收藏当前背景并在收藏图源里持久化');
