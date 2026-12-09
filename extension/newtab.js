@@ -2004,28 +2004,14 @@ async function trimCachedWallpapers(keepUrl) {
     const queue = await readQueue();
     const keep = new Set();
     if (keepUrl) keep.add(keepUrl);
-    let videoKept = 0;
-    for (let index = queue.displayed.length - 1; index >= 0; index -= 1) {
-      const item = queue.displayed[index];
-      if (item.kind === 'video') {
-        if (videoKept >= 3) continue;
-        videoKept += 1;
-      }
-      keep.add(item.url);
-    }
+    for (const item of queue.displayed) keep.add(item.url);
     for (const source of WALLPAPER_SOURCES) {
       for (const item of queue.pending[source]) keep.add(item.url);
     }
     const entries = await listCachedEntries();
-    if (entries.length <= 40) return;
-    let excess = entries.length - 40;
-    const removable = entries
-      .filter(entry => !keep.has(entry.key))
-      .sort((first, second) => first.at - second.at);
-    for (const entry of removable) {
-      if (excess <= 0) return;
+    for (const entry of entries) {
+      if (keep.has(entry.key)) continue;
       await deleteCachedImage(entry.key);
-      excess -= 1;
     }
   } catch {
     // Leave the cache as-is.
