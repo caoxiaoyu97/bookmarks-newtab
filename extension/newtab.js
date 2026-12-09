@@ -1155,12 +1155,6 @@ async function findNewestUnseen(months, seen) {
   return {found: null, hasData};
 }
 
-function preloadWallpaper(deck, months) {
-  warmWallpaperCache(deck, months)
-    .then(() => persistWallpaperMonths(months))
-    .catch(() => {});
-}
-
 function oldestCachedMonth(months, beforeMonth) {
   const keys = Object.keys(months)
     .filter(key => key < beforeMonth && months[key]?.urls?.length)
@@ -1319,14 +1313,6 @@ async function listCachedEntries() {
   }
 }
 
-async function clearWallpaperCache() {
-  try {
-    await runImageCache('readwrite', store => store.clear());
-  } catch {
-    // The next warm pass trims whatever is left.
-  }
-}
-
 async function displayWallpaperUrl(remoteUrl) {
   const prepared = wallpaperObjectUrls.get(remoteUrl);
   if (prepared) return prepared;
@@ -1347,21 +1333,6 @@ function rememberObjectUrl(url, blob) {
   return objectUrl;
 }
 
-async function pickCachedIndex(urls, startIndex) {
-  try {
-    const entries = await listCachedEntries();
-    if (!entries.length) return startIndex;
-    const cached = new Set(entries.map(entry => entry.key));
-    const limit = Math.min(urls.length, startIndex + IMAGE_CACHE_AHEAD + 1);
-    for (let index = startIndex; index < limit; index += 1) {
-      if (cached.has(urls[index])) return index;
-    }
-  } catch {
-    return startIndex;
-  }
-  return startIndex;
-}
-
 async function downloadWallpaperImage(url) {
   const response = await fetch(url, {signal: AbortSignal.timeout(90000)});
   if (!response.ok) return false;
@@ -1369,83 +1340,6 @@ async function downloadWallpaperImage(url) {
   if (!blob.size) return false;
   await writeCachedImage(url, blob);
   return true;
-}
-
-async function trimWallpaperCache(keep) {
-  const entries = await listCachedEntries();
-  if (entries.length <= IMAGE_CACHE_LIMIT) return;
-  const kept = new Set(keep);
-  let excess = entries.length - IMAGE_CACHE_LIMIT;
-  const removable = entries
-    .filter(entry => !kept.has(entry.key))
-    .sort((first, second) => first.at - second.at);
-  for (const entry of removable) {
-    if (excess <= 0) return;
-    try {
-      await deleteCachedImage(entry.key);
-      excess -= 1;
-    } catch {
-      return;
-    }
-  }
-}
-
-async function warmWallpaperCache(deck, months) {
-  if (state.wallpaper !== 'random' || !deck?.urls?.length) return;
-  let cached = new Set();
-  try {
-    cached = new Set((await listCachedEntries()).map(entry => entry.key));
-  } catch {
-    return;
-  }
-  const ahead = [];
-  for (let step = 1; step <= IMAGE_CACHE_AHEAD + 1; step += 1) {
-    const url = deck.urls[deck.index + step];
-    if (url && deck.kinds?.[url] !== 'video') ahead.push(url);
-  }
-  if (deck.month && ahead.length < IMAGE_CACHE_AHEAD + 1) {
-    try {
-      const older = await loadArchiveMonth(shiftMonth(deck.month, -1), months);
-      if (older?.length) ahead.push(...older.slice(0, IMAGE_CACHE_AHEAD + 1));
-    } catch {
-      // The current image is already shown; the next page load retries.
-    }
-  }
-  const wanted = ahead.slice(0, IMAGE_CACHE_AHEAD);
-  for (const url of wanted) {
-    if (cached.has(url)) continue;
-    try {
-      if (await downloadWallpaperImage(url)) cached.add(url);
-    } catch {
-      // Keep walking; a slow image should not block the rest.
-    }
-  }
-  await trimWallpaperCache([deck.currentUrl || '', ...wanted]);
-}
-
-async function showWallpaper(deck) {
-  const url = deck.urls[deck.index];
-  if (!url) return;
-  deck.currentUrl = url;
-  try {
-    const stored = await storageGet({seenWallpapers: []});
-    const seen = Array.isArray(stored.seenWallpapers)
-      ? stored.seenWallpapers.filter(key => typeof key === 'string')
-      : [];
-    const key = wallpaperKey(url);
-    if (!seen.includes(key)) seen.push(key);
-    await storageSet({wallpaperState: deck, seenWallpapers: seen.slice(-500)});
-  } catch {
-    // The current tab still shows the selected image.
-  }
-  const kind = deck.kinds?.[url] === 'video' ? 'video' : 'image';
-  state.wallpaperKind = kind;
-  state.wallpaperSourceUrl = url;
-  state.wallpaperUrl = await displayWallpaperUrl(url);
-  applyWallpaper();
-  watchWallpaperImage();
-  refreshFavoriteState();
-  rememberWallpaper(url, kind);
 }
 
 async function applyStoredWallpaper(url, kind = 'image') {
@@ -1567,36 +1461,6 @@ async function findWallhavenDeck(deck, seen) {
   return null;
 }
 
-async function loadWallhaven(deck, seen) {
-  const found = await findWallhavenDeck(deck, seen);
-  if (found) {
-    const index = await pickCachedIndex(found.urls, found.index);
-    const nextDeck = {
-      at: Date.now(),
-      source: 'wallhaven',
-      seed: found.seed,
-      page: found.page,
-      urls: found.urls,
-      index,
-      currentUrl: found.urls[index]
-    };
-    await showWallpaper(nextDeck);
-    preloadWallpaper(nextDeck, {});
-    state.deck = nextDeck;
-    return;
-  }
-  if (deck?.currentUrl) {
-    await applyStoredWallpaper(deck.currentUrl);
-    return;
-  }
-
-  state.wallpaperSourceUrl = '';
-  state.wallpaperUrl = '';
-  applyWallpaper();
-  const allowed = await hasWallhavenPermission();
-  toast(allowed ? 'Wallhaven 图片获取失败，请检查网络' : '请在扩展管理页重新加载扩展，以启用 Wallhaven 权限');
-}
-
 function extractQianqianEntries(html) {
   const match = html.match(/<script[^>]*id="__NUXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
   if (!match) return [];
@@ -1658,84 +1522,6 @@ async function findQianqianDeck(deck, seen) {
     if (index >= 0) return {urls, kinds, index, page};
   }
   return null;
-}
-
-async function loadQianqian(deck, seen) {
-  const found = await findQianqianDeck(deck, seen);
-  if (found) {
-    const nextDeck = {
-      at: Date.now(),
-      source: 'qianqian',
-      month: '',
-      seed: '',
-      page: found.page,
-      kinds: found.kinds,
-      urls: found.urls,
-      index: found.index,
-      currentUrl: found.urls[found.index]
-    };
-    state.deck = nextDeck;
-    await showWallpaper(nextDeck);
-    preloadWallpaper(nextDeck, {});
-    return;
-  }
-  state.wallpaperSourceUrl = '';
-  state.wallpaperUrl = '';
-  applyWallpaper();
-  const allowed = await hasQianqianPermission();
-  toast(allowed ? '千千壁纸获取失败，请检查网络' : '请在扩展管理页重新加载扩展，以启用千千壁纸权限');
-}
-
-async function loadFavorites(deck) {
-  let entries = await listFavoriteEntries();
-  if (state.favoriteTag === UNTAGGED_TAG) {
-    const filtered = [];
-    for (const entry of entries) {
-      const record = await readFavorite(entry.key);
-      if (!favoriteTags(record).length) filtered.push(entry);
-    }
-    entries = filtered;
-  } else if (state.favoriteTag) {
-    const filtered = [];
-    for (const entry of entries) {
-      const record = await readFavorite(entry.key);
-      if (favoriteTags(record).includes(state.favoriteTag)) filtered.push(entry);
-    }
-    entries = filtered;
-  }
-  if (!entries.length) {
-    const reason = state.favoriteTag === UNTAGGED_TAG
-      ? '没有未打标签的收藏'
-      : state.favoriteTag
-        ? '这个标签下还没有收藏的图'
-        : '还没有收藏的背景图，点右上角爱心收藏当前这张';
-    toast(reason);
-    return;
-  }
-  const urls = entries.map(entry => entry.key);
-  const kinds = {};
-  for (const entry of entries) {
-    const record = await readFavorite(entry.key);
-    if (record?.kind === 'video') kinds[entry.key] = 'video';
-  }
-  let index = 0;
-  if (deck?.source === 'favorites' && deck.currentUrl) {
-    const previous = urls.indexOf(deck.currentUrl);
-    if (previous >= 0) index = (previous + 1) % urls.length;
-  }
-  const nextDeck = {
-    at: Date.now(),
-    source: 'favorites',
-    month: '',
-    seed: '',
-    page: 0,
-    kinds,
-    urls,
-    index,
-    currentUrl: urls[index]
-  };
-  state.deck = nextDeck;
-  await showWallpaper(nextDeck);
 }
 
 const QUEUE_KEY = 'wallpaperQueue';
