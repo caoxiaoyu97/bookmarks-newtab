@@ -1447,16 +1447,13 @@ async function showWallpaper(deck) {
 async function rememberWallpaper(url, kind) {
   try {
     const stored = await storageGet({wallpaperHistory: [], wallpaperSeq: 0});
-    const history = Array.isArray(stored.wallpaperHistory)
-      ? stored.wallpaperHistory.filter(item => item && typeof item.url === 'string')
-      : [];
+    const history = normalizeWallpaperHistory(stored.wallpaperHistory);
     const last = history[history.length - 1];
-    let seq = Number(stored.wallpaperSeq) || 0;
     if (last && last.url === url) {
-      state.cursorSeq = Number(last.seq) || seq;
+      state.cursorSeq = last.seq;
       return;
     }
-    seq += 1;
+    const seq = Math.max(Date.now(), (last?.seq || 0) + 1, Number(stored.wallpaperSeq) || 0);
     history.push({seq, url, kind});
     const trimmed = history.slice(-20);
     await storageSet({wallpaperHistory: trimmed, wallpaperSeq: seq});
@@ -1852,11 +1849,30 @@ async function loadWallpaperUnlocked() {
     : '背景加载失败：请在扩展管理页重新加载扩展，并允许访问 Bing');
 }
 
+function normalizeWallpaperHistory(value) {
+  const items = (Array.isArray(value) ? value : [])
+    .filter(item => item && typeof item.url === 'string')
+    .map(item => ({
+      seq: Number(item.seq) || 0,
+      url: item.url,
+      kind: item.kind === 'video' ? 'video' : 'image'
+    }))
+    .sort((first, second) => first.seq - second.seq);
+  const seen = new Set();
+  const history = [];
+  for (const item of items) {
+    if (seen.has(item.url)) continue;
+    seen.add(item.url);
+    history.push(item);
+  }
+  return history;
+}
+
 async function moveWallpaperHistory(delta) {
   if (!state.cursorSeq) return false;
   try {
     const stored = await storageGet({wallpaperHistory: []});
-    const history = Array.isArray(stored.wallpaperHistory) ? stored.wallpaperHistory : [];
+    const history = normalizeWallpaperHistory(stored.wallpaperHistory);
     let target = null;
     if (delta < 0) {
       for (let index = history.length - 1; index >= 0; index -= 1) {
@@ -1878,6 +1894,10 @@ async function moveWallpaperHistory(delta) {
 }
 
 async function stepWallpaper(delta) {
+  await withWallpaperLock(() => stepWallpaperUnlocked(delta));
+}
+
+async function stepWallpaperUnlocked(delta) {
   if (state.wallpaper !== 'random') return;
   let deck = null;
   let months = {};
@@ -1892,7 +1912,7 @@ async function stepWallpaper(delta) {
   }
   if (deck && deck.source !== state.source) deck = null;
   if (!deck) {
-    await loadWallpaper();
+    await loadWallpaperUnlocked();
     return;
   }
 
